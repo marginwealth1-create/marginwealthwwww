@@ -11,6 +11,8 @@ ladder is now a pure function with a test around it.
 from __future__ import annotations
 
 import inspect
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,3 +43,33 @@ def test_sync_gets_more_time_than_a_connect_stage():
     """This account measured ~190s to synchronize; 60s could never pass."""
     assert ms._SYNC_TIMEOUT_SEC >= 300
     assert ms._SYNC_TIMEOUT_SEC > ms._CONNECT_TIMEOUT_SEC
+
+
+class _Terminal:
+    def __init__(self, at: float | None):
+        self.at = at
+
+    def price(self, symbol):
+        return {"bid": 1.0, "ask": 1.0, "time": datetime.fromtimestamp(self.at, timezone.utc)} if self.at else None
+
+
+def test_a_stream_that_stops_ticking_goes_stale():
+    """2 Dec: "synchronised", every price frozen at 14:49 for 40+ minutes."""
+    now = 1_800_000_000.0
+    f = ms.MetaApiFeed()
+    f._symbols = ["EURUSD", "XAUUSD"]
+    f._connected_at = now - 3600
+    f._conn = SimpleNamespace(terminal_state=_Terminal(now - 30))
+    assert f._stream_stale_sec(now) is None
+    f._conn = SimpleNamespace(terminal_state=_Terminal(now - 2500))
+    assert f._stream_stale_sec(now) == 2500
+    f._conn = SimpleNamespace(terminal_state=_Terminal(None))  # nothing since connecting
+    f._connected_at = now - 60
+    assert f._stream_stale_sec(now) is None
+    f._connected_at = now - 300
+    assert f._stream_stale_sec(now) == 300
+
+
+def test_a_stale_stream_reconnects_on_the_sync_ladder():
+    # The keep-alive raises with "timed out", which _run_loop backs off on.
+    assert "timed out" in inspect.getsource(ms.MetaApiFeed._connect_once).split("_stream_stale_sec()")[1]

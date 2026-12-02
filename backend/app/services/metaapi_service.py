@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from app.core.config import settings
+from app.services.market_hours_service import get_market_hours, is_market_open_by_config
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,22 @@ _STATUS_HEARTBEAT_SEC = 10
 # every minute is what keeps the account throttled.
 _SYNC_BACKOFF_BASE_SEC = 60
 _SYNC_BACKOFF_MAX_SEC = 900
+# A synchronised stream can still stop delivering prices: 2 Dec the broker
+# dropped the terminal at 14:16 UTC, came back, and ours sat on 14:49's prices.
+# No symbol ticking this long while forex trades = reconnect.
+_STREAM_STALE_SEC = 120
+# One subscribe that never answered held that connect for hours, so the
+# keep-alive below (and its stale check) never ran.
+_SUBSCRIBE_TIMEOUT_SEC = 30
+
+async def _forex_open() -> bool:
+    """The platform's own FOREX hours (admin Market Hours): a quiet stream
+    outside them is the weekend, not a dead feed."""
+    try:
+        return is_market_open_by_config(await get_market_hours(), segment_type="FOREX")[0]
+    except Exception:  # noqa: BLE001
+        return True
+
 
 def sync_backoff_sec(consecutive_failures: int) -> float:
     """Seconds to wait before retrying after `n` failed synchronizes."""
@@ -177,6 +194,7 @@ class MetaApiFeed:
         self._status_task: asyncio.Task[Any] | None = None
         self._stop = False
         self._last_rx = 0.0
+        self._connected_at = 0.0
         self._last_error = ""
         # Resolved config — admin row over .env. See load_config().
         self._cfg: dict[str, Any] | None = None
@@ -797,6 +815,7 @@ class MetaApiFeed:
         self._connected = True
         self._last_error = ""
         self._last_rx = time.time()  # status() ages it against time.time()
+        self._connected_at = self._last_rx
         logger.info("metaapi_connected account=%s", acc_id)
         await self._publish_status()
 
@@ -806,7 +825,9 @@ class MetaApiFeed:
             if broker in self._unavailable or self._looks_non_metaapi(s):
                 continue
             try:
-                await self._conn.subscribe_to_market_data(broker)
+                await asyncio.wait_for(
+                    self._conn.subscribe_to_market_data(broker), _SUBSCRIBE_TIMEOUT_SEC
+                )
                 _sub_count += 1
             except Exception as e:  # noqa: BLE001
                 self._note_sub_error(broker, e, "metaapi_subscribe_failed")
@@ -814,7 +835,8 @@ class MetaApiFeed:
         logger.info("metaapi_subscribed symbols=%d", _sub_count)
 
         # Keep the connection alive; the SDK streams into terminal_state in the
-        # background. Bail out (→ reconnect) if it desynchronises.
+        # background. Bail out (→ reconnect) if it desynchronises, or if it
+        # stays "synchronised" with no price moving while forex trades.
         while not self._stop:
             await asyncio.sleep(5)
             await self._publish_status()
@@ -824,6 +846,26 @@ class MetaApiFeed:
                     return
             except Exception:
                 return
+            stale = self._stream_stale_sec()
+            if stale is not None and await _forex_open():
+                # "timed out" puts the retry on the sync backoff ladder.
+                raise RuntimeError(f"price stream timed out: no broker tick for {int(stale)}s")
+
+    def _stream_stale_sec(self, now: float | None = None) -> float | None:
+        """Seconds since the newest broker tick on any of our symbols (since
+        connecting, if none has ticked), once past _STREAM_STALE_SEC."""
+        now = time.time() if now is None else now
+        newest = self._connected_at
+        ts = getattr(self._conn, "terminal_state", None)
+        for s in self._symbols:
+            try:
+                t = ((ts.price(symbol=self._mt_symbol(s)) if ts else None) or {}).get("time")
+            except Exception:  # noqa: BLE001
+                continue
+            if t is not None and hasattr(t, "timestamp"):
+                newest = max(newest, t.timestamp())
+        age = now - newest
+        return age if age > _STREAM_STALE_SEC else None
 
 
     async def cmd_listener(self) -> None:
