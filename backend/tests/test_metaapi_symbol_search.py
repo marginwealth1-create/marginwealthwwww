@@ -102,3 +102,11 @@ def test_offers_covers_variants_and_renames(feed):
     assert asyncio.run(feed.offers("AAPL")) is True
     assert asyncio.run(feed.offers("SPX500")) is True
     assert asyncio.run(feed.offers("NOSUCHTHING")) is False
+
+
+def test_only_a_symbol_the_broker_lacks_is_memoised(feed):
+    # Nov 30 - Dec 2: a passing upstream "not found" memoised every symbol the
+    # broker does list, so 0 of 24 streamed and a reconnect never retried them.
+    feed._note_sub_error("XAUUSD", RuntimeError("Symbol XAUUSD not found"), "t")
+    feed._note_sub_error("NOSUCHTHING", RuntimeError("Symbol does not exist"), "t")
+    assert feed._unavailable == {"NOSUCHTHING"}

@@ -466,9 +466,14 @@ class MetaApiFeed:
     def _note_sub_error(self, broker: str, err: Exception, log_msg: str) -> None:
         """Classify a subscribe failure. A "symbol does not exist" is EXPECTED
         for non-MetaAPI tokens — memoise it (never retry) and log at debug so
-        it doesn't flood. Anything else is a real problem → warning."""
+        it doesn't flood. Anything else is a real problem → warning.
+
+        Only a symbol missing from the broker's own list is memoised: a
+        "not found" for one it lists is a passing upstream error (Nov 30 to
+        Dec 2 every symbol was memoised that way, so 0 of 24 streamed and
+        Connect never retried them)."""
         text = str(err).lower()
-        if "does not exist" in text or "not found" in text:
+        if ("does not exist" in text or "not found" in text) and broker not in self._broker_symbols:
             self._unavailable.add(broker)
             logger.debug("%s %s: not offered by broker (memoised)", log_msg, broker)
         else:
@@ -791,7 +796,7 @@ class MetaApiFeed:
         await self._refresh_broker_symbols()
         self._connected = True
         self._last_error = ""
-        self._last_rx = time.monotonic()
+        self._last_rx = time.time()  # status() ages it against time.time()
         logger.info("metaapi_connected account=%s", acc_id)
         await self._publish_status()
 
