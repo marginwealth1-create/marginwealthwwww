@@ -14,6 +14,7 @@ import { StatusPill } from "@/components/common/StatusPill";
 import { UserActionMenu, LiveTradeStatsDialog } from "@/components/admin/UserActionMenu";
 import { OwnerBadge } from "@/components/admin/OwnerBadge";
 import { LedgerSheet } from "@/components/admin/LedgerSheet";
+import { saveUsersQuery } from "@/components/layout/adminNav";
 import { useAdminAuthStore } from "@/stores/authStore";
 
 /**
@@ -82,6 +83,9 @@ function AdminUsersInner() {
   const activity = sp?.get("activity") ?? "";
   const sort = sp?.get("sort") ?? "";
   const q = sp?.get("q") ?? "";
+  // The nav's Users links reopen this list as it stands (adminNav.navLink).
+  const qs = sp?.toString() ?? "";
+  useEffect(() => saveUsersQuery(qs), [qs]);
   const setPage = (n: number) => {
     if (n !== page) setParams({ page: n });
   };

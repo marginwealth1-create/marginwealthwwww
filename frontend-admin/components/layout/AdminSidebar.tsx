@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useAdminAuthStore } from "@/stores/authStore";
 import { BrandLogo } from "@/components/layout/BrandLogo";
-import { useAdminNav, resolveNavLabel } from "@/components/layout/adminNav";
+import { useAdminNav, resolveNavLabel, navLink } from "@/components/layout/adminNav";
 
 /**
  * Desktop sidebar. Same look + same permission gating as before;
@@ -36,7 +36,7 @@ export function AdminSidebar() {
               return (
                 <Link
                   key={it.href}
-                  href={it.href}
+                  {...navLink(it.href, pathname)}
                   className={cn(
                     "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
                     active

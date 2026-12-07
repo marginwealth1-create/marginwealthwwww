@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { BrandLogo } from "@/components/layout/BrandLogo";
-import { useAdminNav, resolveNavLabel } from "@/components/layout/adminNav";
+import { useAdminNav, resolveNavLabel, navLink } from "@/components/layout/adminNav";
 import { useAdminAuthStore } from "@/stores/authStore";
 import { useMobileNav } from "@/components/layout/MobileNavContext";
 import { cn } from "@/lib/utils";
@@ -56,7 +56,8 @@ export function AdminMobileDrawer() {
                 return (
                   <Link
                     key={it.href}
-                    href={it.href}
+                    // The drawer renders on open, so this href is current.
+                    href={navLink(it.href, pathname).href}
                     onClick={() => setOpen(false)}
                     className={cn(
                       "flex items-center gap-3 rounded-md px-3 py-2.5 text-sm transition-colors",

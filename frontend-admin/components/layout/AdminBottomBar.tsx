@@ -13,6 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useAdminAuthStore } from "@/stores/authStore";
 import { useMobileNav } from "@/components/layout/MobileNavContext";
+import { navLink } from "@/components/layout/adminNav";
 import { canSee, isSuperAdmin } from "@/lib/permissions";
 
 /**
@@ -76,7 +77,7 @@ export function AdminBottomBar() {
           return (
             <li key={t.href}>
               <Link
-                href={t.href}
+                {...navLink(t.href, pathname)}
                 className={cn(
                   "tap-target flex flex-col items-center justify-center gap-0.5 py-1.5 text-[11px]",
                   active ? "text-primary" : "text-muted-foreground"

@@ -37,6 +37,7 @@ import {
   BarChart3,
   type LucideIcon,
 } from "lucide-react";
+import type { MouseEvent } from "react";
 import { canSee, isSuperAdmin, type PermissionKey } from "@/lib/permissions";
 import { useAdminAuthStore } from "@/stores/authStore";
 
@@ -212,4 +213,36 @@ export function resolveNavLabel(
   admin: ReturnType<typeof useAdminAuthStore.getState>["admin"]
 ): string {
   return admin?.role === "BROKER" && it.brokerLabel ? it.brokerLabel : it.label;
+}
+
+// The Users list keeps its filters in the URL and saves that query here
+// (users/page.tsx), so the nav's Users links reopen the list as it was left.
+// sessionStorage: per tab, gone when the tab / PWA closes.
+const USERS_QUERY_KEY = "mw.admin.usersQuery";
+
+export function saveUsersQuery(qs: string): void {
+  try {
+    sessionStorage.setItem(USERS_QUERY_KEY, qs);
+  } catch {
+    // storage blocked: the nav just opens a bare /users
+  }
+}
+
+/** Props for a nav <Link>. Users points at the last list (filters and all);
+ *  tapped while already on the list it stays put, since the list changes its
+ *  filters without re-rendering the nav, so this href may lag them. */
+export function navLink(href: string, pathname: string | null) {
+  if (href !== "/users") return { href };
+  let qs = "";
+  try {
+    qs = sessionStorage.getItem(USERS_QUERY_KEY) ?? "";
+  } catch {
+    // storage blocked
+  }
+  return {
+    href: qs ? `/users?${qs}` : href,
+    onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+      if (pathname === href) e.preventDefault();
+    },
+  };
 }
