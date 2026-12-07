@@ -11,7 +11,7 @@ ladder is now a pure function with a test around it.
 from __future__ import annotations
 
 import inspect
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -50,7 +50,9 @@ class _Terminal:
         self.at = at
 
     def price(self, symbol):
-        return {"bid": 1.0, "ask": 1.0, "time": datetime.fromtimestamp(self.at, timezone.utc)} if self.at else None
+        if not self.at:
+            return None
+        return {"bid": 1.0, "ask": 1.0, "time": datetime.fromtimestamp(self.at, UTC)}
 
 
 def test_a_stream_that_stops_ticking_goes_stale():

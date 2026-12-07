@@ -989,7 +989,7 @@ async def trigger_pending_orders() -> int:
     # Open positions' tokens too: with RISK_SHARDS > 1 the risk loop holds them
     # on another worker, and this one (the leader) runs the WS pool.
     try:
-        from app.models.position import Position, PositionStatus
+        from app.models.position import Position, PositionStatus  # noqa: PLC0415 — as in execute_market_order
 
         market_data_service.hold_tokens(
             "positions",

@@ -860,7 +860,7 @@ class MetaApiFeed:
         for s in self._symbols:
             try:
                 t = ((ts.price(symbol=self._mt_symbol(s)) if ts else None) or {}).get("time")
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112 — one symbol's price, the rest still count
                 continue
             if t is not None and hasattr(t, "timestamp"):
                 newest = max(newest, t.timestamp())

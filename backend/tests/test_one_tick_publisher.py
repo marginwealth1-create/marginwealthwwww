@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
-from app.services import market_data_service as mds, zerodha_service
+from app.services import market_data_service as mds
+from app.services import zerodha_service
 from app.services.zerodha_service import zerodha
 
 
