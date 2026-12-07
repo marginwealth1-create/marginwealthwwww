@@ -75,3 +75,21 @@ def test_a_stream_that_stops_ticking_goes_stale():
 def test_a_stale_stream_reconnects_on_the_sync_ladder():
     # The keep-alive raises with "timed out", which _run_loop backs off on.
     assert "timed out" in inspect.getsource(ms.MetaApiFeed._connect_once).split("_stream_stale_sec()")[1]
+
+
+async def test_symbols_past_24_subscribe_without_waiting_for_a_quote():
+    """8 Dec: a 24-symbol ceiling (believed to be MetaAPI's plan cap; it has
+    none) left 15 of 39 instruments with no price. A subscribe also waited for
+    its first quote, which a shut market never sends."""
+    calls: list = []
+
+    class _Conn:
+        async def subscribe_to_market_data(self, symbol, **kw):
+            calls.append((symbol, kw.get("wait_for_quote", True)))
+
+    f = ms.MetaApiFeed()
+    f._index_broker_symbols([f"SYM{i}m" for i in range(30)])
+    f._symbols = [f"SYM{i}" for i in range(24)]
+    f._conn, f._connected = _Conn(), True
+    await f.subscribe(["SYM24", "SYM25"])
+    assert calls == [("SYM24m", False), ("SYM25m", False)]

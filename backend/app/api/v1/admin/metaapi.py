@@ -207,9 +207,8 @@ async def save_symbols(body: SymbolsBody, admin: SuperAdmin) -> dict:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"This MetaAPI plan streams {doc.max_symbols} symbols at once; "
-                f"you picked {len(clean)}. Anything not picked still uses the "
-                "Infoway feed."
+                f"The MetaAPI symbol limit is set to {doc.max_symbols}; you picked "
+                f"{len(clean)}. Raise the limit in the settings first."
             ),
         )
     doc.symbols = clean

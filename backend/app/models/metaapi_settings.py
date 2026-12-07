@@ -30,9 +30,9 @@ class MetaApiSettings(TimestampMixin):
     symbols: list[str] = Field(default_factory=list)
     # Platform symbol → broker symbol, for brokers that rename ("US30": "DJ30").
     symbol_map: dict[str, str] = Field(default_factory=dict)
-    # MetaAPI plans cap concurrent subscriptions (current plan = 25); symbols
-    # past the cap fall back to the Infoway feed instead of 429-flooding.
-    max_symbols: int = 24
+    # Our ceiling on streamed symbols. MetaAPI meters streamed quotes, not the
+    # symbol count (see metaapi_service._max_symbols).
+    max_symbols: int = 60
 
     class Settings:
         name = "metaapi_settings"

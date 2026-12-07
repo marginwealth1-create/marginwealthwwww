@@ -180,15 +180,14 @@ class MetaApiFeed:
         # subscribe on every tick and floods the (isolated) feed process CPU
         # + journal with metaapi_on_demand_subscribe_failed.
         self._unavailable: set[str] = set()
-        # MetaAPI accounts have a HARD per-account cap on concurrent symbol
-        # subscriptions (plan-dependent; the current plan = 25). Exceeding it
-        # makes the SDK's subscription_manager retry the rejected symbol every
-        # ~10s forever with a TooManyRequestsException(429) flood, and the
-        # excess symbols get no MetaAPI tick. We therefore cap our own list a
-        # touch below the account limit; symbols beyond the cap simply fall
-        # back to the Infoway feed (market_data_service._infoway_overlay already
-        # does MetaAPI-first-then-Infoway), so nothing freezes.
-        self._max_symbols: int = int(getattr(settings, "METAAPI_MAX_SYMBOLS", 24) or 24)
+        # Our own ceiling on streamed symbols. MetaAPI sets no symbol cap — it
+        # meters what it streams (31,500 credits / 10 s per account, 2 per
+        # quote: ~1,500 quotes/s) and downgrades a subscription past that.
+        # This was 24 on the belief that the plan allowed 25 (the 429s logged
+        # were "too many undeployed accounts", another limit); with 39
+        # instruments, 15 got no price at all (8 Dec). A symbol past the
+        # ceiling gets no MetaAPI price (Infoway is off).
+        self._max_symbols: int = int(getattr(settings, "METAAPI_MAX_SYMBOLS", 60) or 60)
         self._cap_log_ts = 0.0
         self._task: asyncio.Task[Any] | None = None
         self._status_task: asyncio.Task[Any] | None = None
@@ -252,7 +251,7 @@ class MetaApiFeed:
             else bool(getattr(settings, "METAAPI_FEED", False))
         )
         max_symbols = int(getattr(doc, "max_symbols", 0) or 0) or int(
-            getattr(settings, "METAAPI_MAX_SYMBOLS", 24) or 24
+            getattr(settings, "METAAPI_MAX_SYMBOLS", 60) or 60
         )
         alias = dict(getattr(doc, "symbol_map", {}) or {}) or self._resolve_alias()
 
@@ -659,22 +658,21 @@ class MetaApiFeed:
             if broker in self._unavailable or self._looks_non_metaapi(sym):
                 continue
             if sym not in self._symbols:
-                # Respect the account subscription cap — a new symbol beyond it
-                # would 429-flood; it falls back to Infoway instead (no freeze).
+                # Our symbol ceiling (see _max_symbols).
                 if len(self._symbols) >= self._max_symbols:
                     now = time.time()
                     if now - self._cap_log_ts > 60:
                         self._cap_log_ts = now
                         logger.info(
                             "metaapi_subscription_cap_reached max=%d skipping=%s "
-                            "(uses Infoway fallback)", self._max_symbols, sym
+                            "(no MetaAPI price for it)", self._max_symbols, sym
                         )
                     continue
                 self._symbols.append(sym)
             if self._conn is None or not self._connected:
                 continue  # will be picked up by the startup subscribe on connect
             try:
-                await self._conn.subscribe_to_market_data(broker)
+                await self._conn.subscribe_to_market_data(broker, wait_for_quote=False)
             except Exception as e:  # noqa: BLE001
                 self._note_sub_error(broker, e, "metaapi_on_demand_subscribe_failed")
 
@@ -825,8 +823,12 @@ class MetaApiFeed:
             if broker in self._unavailable or self._looks_non_metaapi(s):
                 continue
             try:
+                # The request only, not its first quote: a symbol whose market is
+                # shut (US stocks overnight, metals' daily break) has none to send
+                # and held its subscribe the full timeout.
                 await asyncio.wait_for(
-                    self._conn.subscribe_to_market_data(broker), _SUBSCRIBE_TIMEOUT_SEC
+                    self._conn.subscribe_to_market_data(broker, wait_for_quote=False),
+                    _SUBSCRIBE_TIMEOUT_SEC,
                 )
                 _sub_count += 1
             except Exception as e:  # noqa: BLE001
