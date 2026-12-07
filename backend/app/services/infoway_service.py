@@ -882,8 +882,9 @@ async def upsert_instrument_for_code(code: str) -> bool:
         # margin by 100,000× for a 1-lot forex order.
         if int(existing.lot_size or 0) != lot:
             existing.lot_size = lot
-        existing.is_active = True
-        existing.is_tradable = True
+        # is_active / is_tradable stay as they are: an instrument the admin
+        # switched off came back on with every boot (8 Dec: UK100 / DE40 /
+        # JPN225 / HK50, which the broker never prices).
         await existing.save()
     return False
 

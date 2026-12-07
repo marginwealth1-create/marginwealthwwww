@@ -291,7 +291,9 @@ class Settings(BaseSettings):
     # Defaults cover the most-traded US tickers + global indices; admin
     # can override via env without code changes.
     INFOWAY_DEFAULT_STOCKS: str = "AAPL,MSFT,GOOGL,AMZN,TSLA,NVDA,META,NFLX"
-    INFOWAY_DEFAULT_INDICES: str = "SPX500,NAS100,US30,UK100,DE40,JPN225,HK50"
+    # UK100 / DE40 / JPN225 / HK50 left out: the MetaAPI broker (Exness) sends
+    # no price for them, and Infoway is off (8 Dec).
+    INFOWAY_DEFAULT_INDICES: str = "SPX500,NAS100,US30"
 
     # ── Email / SMS ──────────────────────────────────────────────────
     SMTP_HOST: str = ""
