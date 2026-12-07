@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Activity,
+  ArrowLeft,
   Ban,
   BookOpen,
   Check,
@@ -213,6 +214,18 @@ export default function UserDetailPage() {
   const u = data;
 
   return (
+    <>
+    {/* Phones / the installed PWA have no browser Back button. Step back in
+        history, not push /users: the list keeps its filters in the URL, so
+        this lands on the exact list (tab, filters, search, page) left.
+        A profile opened cold (no history) goes to the list. */}
+    <button
+      type="button"
+      onClick={() => (window.history.length > 1 ? router.back() : router.push("/users"))}
+      className="tap-target -ml-2 mb-1 inline-flex items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground md:hidden"
+    >
+      <ArrowLeft className="size-4" /> Back
+    </button>
     <div className="space-y-6">
       <PageHeader
         title={u.full_name}
@@ -566,6 +579,7 @@ export default function UserDetailPage() {
         </DialogContent>
       </Dialog>
     </div>
+    </>
   );
 }
 

@@ -252,6 +252,43 @@ async def test_list_users_by_trading_activity_funds_and_weekly_pnl(w):
     assert ids(last) == [str(w.c_direct.id)] and last["meta"]["total"] == 4
 
 
+async def test_list_users_never_traded(w):
+    def ids(d):
+        return [r["id"] for r in d["items"]]
+
+    async def fill(user, days_ago, undone=False):
+        await Trade(
+            trade_number=f"NT{days_ago}{undone}",
+            order_id=PydanticObjectId(),
+            user_id=user.id,
+            instrument=_GOLD,
+            action="BUY",
+            product_type="MIS",
+            quantity=1,
+            price=Decimal128("101"),
+            value=Decimal128("101"),
+            executed_at=now_utc() - timedelta(days=days_ago),
+            superseded_by_reopen=undone,
+        ).insert()
+
+    # c_b1's only fill was taken back by an admin: still never traded, and the
+    # filter stacks with search, sort, paging and the Demo tab.
+    await fill(w.c_b1, 40, undone=True)
+    never = await _list(w.sa, activity="never")
+    assert ids(never) == [str(w.c_b1.id)] and never["meta"]["total"] == 1
+    assert ids(await _list(w.sa, activity="never", q=w.c_b1.user_code, sort="funds_desc")) == [
+        str(w.c_b1.id)
+    ]
+    assert ids(await _list(w.sa, activity="never", q=w.c_a1.user_code)) == []
+    assert ids(await _list(w.sa, activity="never", page=2, page_size=1)) == []
+    assert ids(await _list(w.sa, activity="never", mode="demo")) == [str(w.demo_direct.id)]
+    assert ids(await _list(w.a2, activity="never")) == []  # c_a2 traded; scope holds
+    # A live fill 30 days back: inactive this week, but no longer "never".
+    await fill(w.c_b1, 30)
+    assert ids(await _list(w.sa, activity="never")) == []
+    assert ids(await _list(w.sa, activity="inactive")) == [str(w.c_b1.id)]
+
+
 async def test_list_users_super_admin_sees_every_pool_writes_flagged(w):
     for actor in (w.sa, w.sa_emp):
         data = await _list(actor)

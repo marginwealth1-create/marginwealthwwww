@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Search, TrendingDown, TrendingUp } from "lucide-react";
 import { UsersAPI } from "@/lib/api";
@@ -41,6 +41,24 @@ type LiveStat = {
   credit_limit: string;
 };
 
+/**
+ * Writes Users-list filters into the URL. Replaces the current entry (filter
+ * tweaks don't stack up behind Back) and, unlike router.replace, costs no
+ * server round trip. Builds on the live URL, not a render's searchParams, so
+ * the debounced search can't undo a select picked meanwhile. Any filter
+ * change goes back to page 1.
+ */
+function setParams(patch: Record<string, string | number>) {
+  const p = new URLSearchParams(window.location.search);
+  if (!("page" in patch)) p.delete("page");
+  for (const [k, v] of Object.entries(patch)) {
+    if (!v || (k === "page" && v === 1) || (k === "mode" && v === "live")) p.delete(k);
+    else p.set(k, String(v));
+  }
+  const qs = p.toString();
+  window.history.replaceState(null, "", qs ? `/users?${qs}` : "/users");
+}
+
 export default function AdminUsersPage() {
   // useSearchParams must sit inside Suspense for the static prerender.
   return (
@@ -52,27 +70,40 @@ export default function AdminUsersPage() {
 
 function AdminUsersInner() {
   const me = useAdminAuthStore((s) => s.admin);
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState<string>("");
-  // active = traded in the last 7 days; sort by balance or this week's P&L.
-  const [activity, setActivity] = useState<string>("");
-  const [sort, setSort] = useState<string>("");
-  // Live / Demo tab and page live in the URL, so Back from a user's
-  // profile lands on the tab and page the admin left.
-  const router = useRouter();
+  // Every list filter lives in the URL (?mode=demo&q=…&status=…&activity=…
+  // &sort=…&page=2), so Back from a user's profile — browser, phone or the
+  // installed PWA, all history navigation — lands on the exact list left.
+  // activity: active / inactive = traded or not in the last 7 days, never =
+  // no trade ever; sort by balance or this week's P&L.
   const sp = useSearchParams();
   const mode: "live" | "demo" = sp?.get("mode") === "demo" ? "demo" : "live";
   const page = Math.max(1, Number(sp?.get("page")) || 1);
-  function show(nextMode: "live" | "demo", nextPage: number) {
-    const p = new URLSearchParams();
-    if (nextMode === "demo") p.set("mode", "demo");
-    if (nextPage > 1) p.set("page", String(nextPage));
-    const qs = p.toString();
-    router.replace(qs ? `/users?${qs}` : "/users", { scroll: false });
-  }
+  const status = sp?.get("status") ?? "";
+  const activity = sp?.get("activity") ?? "";
+  const sort = sp?.get("sort") ?? "";
+  const q = sp?.get("q") ?? "";
   const setPage = (n: number) => {
-    if (n !== page) show(mode, n);
+    if (n !== page) setParams({ page: n });
   };
+  // The search box types freely and settles into the URL after 300 ms; a URL
+  // change from elsewhere (Back, the Users tab) refills it.
+  const [qInput, setQInput] = useState(q);
+  const sentQ = useRef(q);
+  useEffect(() => {
+    if (q !== sentQ.current) {
+      sentQ.current = q;
+      setQInput(q);
+    }
+  }, [q]);
+  useEffect(() => {
+    const next = qInput.trim();
+    if (next === sentQ.current) return;
+    const t = setTimeout(() => {
+      sentQ.current = next;
+      setParams({ q: next });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [qInput]);
   const [ledgerUser, setLedgerUser] = useState<any | null>(null);
   const [statsUser, setStatsUser] = useState<any | null>(null);
   const pageSize = 20;
@@ -305,8 +336,9 @@ function AdminUsersInner() {
       <PageHeader
         title={isDemo ? "Demo users" : "All users"}
         description={`${total} ${isDemo ? "demo" : ""} users`}
+        className="flex-row items-center justify-between"
         actions={
-          <Button asChild>
+          <Button asChild className="h-11 md:h-10">
             <Link href="/users/new">
               <Plus className="size-4" /> New user
             </Link>
@@ -315,10 +347,10 @@ function AdminUsersInner() {
       />
 
       {/* Live / Demo mode toggle */}
-      <div className="inline-flex rounded-lg border border-border bg-muted/40 p-1">
+      <div className="flex w-full rounded-lg border border-border bg-muted/40 p-1 md:inline-flex md:w-auto">
         <button
-          onClick={() => show("live", 1)}
-          className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
+          onClick={() => setParams({ mode: "live" })}
+          className={`min-h-11 flex-1 rounded-md px-4 py-1.5 text-sm font-semibold transition-colors md:min-h-0 md:flex-none md:text-xs ${
             !isDemo
               ? "bg-background shadow text-foreground"
               : "text-muted-foreground hover:text-foreground"
@@ -327,8 +359,8 @@ function AdminUsersInner() {
           Live
         </button>
         <button
-          onClick={() => show("demo", 1)}
-          className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
+          onClick={() => setParams({ mode: "demo" })}
+          className={`min-h-11 flex-1 rounded-md px-4 py-1.5 text-sm font-semibold transition-colors md:min-h-0 md:flex-none md:text-xs ${
             isDemo
               ? "bg-amber-500/20 shadow text-amber-500"
               : "text-muted-foreground hover:text-foreground"
@@ -345,26 +377,25 @@ function AdminUsersInner() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[220px]">
+      {/* Phones: search full width, then the selects two to a row, so every
+          filter sits above the fold at 44 px. md+: the one-row bar as before. */}
+      <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center">
+        <div className="relative col-span-2 md:min-w-[220px] md:flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            value={q}
-            onChange={(e) => {
-              setPage(1);
-              setQ(e.target.value);
-            }}
+            value={qInput}
+            onChange={(e) => setQInput(e.target.value)}
             placeholder="Search code / email / mobile / name"
-            className="pl-9"
+            aria-label="Search users"
+            enterKeyHint="search"
+            className="h-11 pl-9 text-base md:h-10 md:text-sm"
           />
         </div>
         <select
           value={status}
-          onChange={(e) => {
-            setPage(1);
-            setStatus(e.target.value);
-          }}
-          className="h-10 rounded-md border border-border bg-background px-3 text-sm"
+          onChange={(e) => setParams({ status: e.target.value })}
+          className="h-11 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm md:h-10 md:w-auto"
+          aria-label="Status"
         >
           <option value="">All statuses</option>
           <option value="ACTIVE">Active</option>
@@ -374,24 +405,19 @@ function AdminUsersInner() {
         </select>
         <select
           value={activity}
-          onChange={(e) => {
-            setPage(1);
-            setActivity(e.target.value);
-          }}
-          className="h-10 rounded-md border border-border bg-background px-3 text-sm"
+          onChange={(e) => setParams({ activity: e.target.value })}
+          className="h-11 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm md:h-10 md:w-auto"
           aria-label="Trading activity"
         >
           <option value="">Active + inactive</option>
           <option value="active">Active (traded in 7 days)</option>
           <option value="inactive">Inactive (no trade in 7 days)</option>
+          <option value="never">Never traded</option>
         </select>
         <select
           value={sort}
-          onChange={(e) => {
-            setPage(1);
-            setSort(e.target.value);
-          }}
-          className="h-10 rounded-md border border-border bg-background px-3 text-sm"
+          onChange={(e) => setParams({ sort: e.target.value })}
+          className="h-11 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm md:h-10 md:w-auto"
           aria-label="Sort users"
         >
           <option value="">Newest first</option>
@@ -444,13 +470,25 @@ function AdminUsersInner() {
 
       {totalPages > 1 && (
         <div className="flex items-center justify-end gap-2 text-xs text-muted-foreground">
-          <span>
+          <span className="mr-auto md:mr-0">
             Page {page} of {totalPages}
           </span>
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-11 px-5 md:h-8 md:px-3"
+            disabled={page <= 1}
+            onClick={() => setPage(page - 1)}
+          >
             Prev
           </Button>
-          <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-11 px-5 md:h-8 md:px-3"
+            disabled={page >= totalPages}
+            onClick={() => setPage(page + 1)}
+          >
             Next
           </Button>
         </div>
@@ -566,7 +604,7 @@ function EquityCell({
  */
 function LiveBadge({ fetching }: { fetching: boolean }) {
   return (
-    <span className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-emerald-300">
+    <span className="ml-auto inline-flex items-center gap-1.5 self-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-emerald-300">
       <span className="relative inline-flex h-1.5 w-1.5">
         <span
           className={`absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 ${
@@ -620,27 +658,30 @@ function UserMobileCard({
           (operator complaint: code + status + broker-name + transferred
           + menu were colliding on 360 px screens — chips visually overlapped). */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
-            {r.user_code}
-          </span>
-          <StatusPill status={r.status} />
-        </div>
-        <div className="shrink-0">
+        {/* Code, status and name open the profile — one tap, not ⋯ → View. */}
+        <Link href={`/users/${r.id}`} className="min-w-0 flex-1 rounded-md">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+              {r.user_code}
+            </span>
+            <StatusPill status={r.status} />
+          </div>
+          <div className="mt-1.5 truncate text-sm font-semibold" title={r.full_name}>
+            {r.full_name || "—"}
+          </div>
+        </Link>
+        <div className="shrink-0 [&>button]:size-11">
           <UserActionMenu user={r} />
         </div>
       </div>
 
-      {/* Row 2: name + contact info */}
-      <div className="mt-1.5 truncate text-sm font-semibold" title={r.full_name}>
-        {r.full_name || "—"}
-      </div>
-      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-        {r.email && <span className="truncate">{r.email}</span>}
+      {/* Row 2: contact info */}
+      <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+        {r.email && <span className="min-w-0 flex-1 truncate">{r.email}</span>}
         {r.mobile && (
           <a
             href={`tel:${r.mobile}`}
-            className="font-tabular text-primary"
+            className="ml-auto inline-flex min-h-11 shrink-0 items-center font-tabular text-xs text-primary"
             onClick={(e) => e.stopPropagation()}
           >
             {r.mobile}
@@ -700,7 +741,7 @@ function UserMobileCard({
         <Button
           size="sm"
           variant="outline"
-          className="h-9 border-primary/40 text-primary hover:bg-primary hover:text-primary-foreground"
+          className="h-11 border-primary/40 text-primary hover:bg-primary hover:text-primary-foreground"
           onClick={onLedger}
         >
           Ledger
@@ -708,12 +749,12 @@ function UserMobileCard({
         <Button
           size="sm"
           variant="outline"
-          className="h-9 border-info/40 text-info hover:bg-info hover:text-info-foreground"
+          className="h-11 border-info/40 text-info hover:bg-info hover:text-info-foreground"
           onClick={onStats}
         >
           Stats
         </Button>
-        <Button asChild size="sm" variant="outline" className="h-9 border-atm/40 text-atm hover:bg-atm hover:text-atm-foreground">
+        <Button asChild size="sm" variant="outline" className="h-11 border-atm/40 text-atm hover:bg-atm hover:text-atm-foreground">
           <Link href={`/positions?user_id=${r.id}`}>Positions</Link>
         </Button>
       </div>
