@@ -1175,6 +1175,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         from app.services.risk_enforcer import stop_risk_enforcer
         stop_risk_enforcer()
+        # A shard's sweep ends after its tick and releases its lock — if we
+        # wait for it. Exiting without waiting left the lock to lapse on its
+        # 30 s TTL, so every deploy ran 20-30 s with no stop-out on that
+        # shard (7 Dec, the risk service's first reload). Cancelling the rest
+        # releases their locks too.
+        _shards = list(getattr(app, "_risk_shard_tasks", []))
+        if _shards:
+            _done, _left = await asyncio.wait(_shards, timeout=2.0)
+            for _t in _left:
+                _t.cancel()
+            await asyncio.gather(*_left, return_exceptions=True)
         rtask = getattr(app, "_risk_enforcer_task", None)
         if rtask is not None:
             rtask.cancel()
