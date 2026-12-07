@@ -38,7 +38,7 @@ from app.schemas.admin.common import (
 )
 from app.schemas.common import APIResponse
 from app.services import wallet_service
-from app.services.audit_service import log_event
+from app.services.audit_service import log_event, wallet_txn_metadata
 from app.utils.decimal_utils import to_decimal
 from app.utils.time_utils import now_utc
 
@@ -290,7 +290,7 @@ async def approve_deposit(
 
     amount = to_decimal(r.amount)
     try:
-        await wallet_service.adjust(
+        txn = await wallet_service.adjust(
             r.user_id,
             amount,
             transaction_type=TransactionType.DEPOSIT,
@@ -369,7 +369,7 @@ async def approve_deposit(
         entity_id=r.id,
         actor_id=admin.id,
         target_user_id=r.user_id,
-        metadata={"amount": str(amount)},
+        metadata=wallet_txn_metadata(txn),
     )
     # Notify every other admin dashboard so a colleague watching the same
     # Deposits inbox sees the row move from PENDING → APPROVED without F5.
@@ -410,6 +410,7 @@ async def reject_deposit(
             entity_id=r.id,
             actor_id=admin.id,
             target_user_id=r.user_id,
+            metadata={"amount": str(r.amount), "reason": payload.admin_remark},
         ),
     )
     try:
@@ -779,7 +780,7 @@ async def approve_withdrawal(
 
     # Debit user wallet
     try:
-        await wallet_service.adjust(
+        txn = await wallet_service.adjust(
             r.user_id,
             -amount,
             transaction_type=TransactionType.WITHDRAWAL,
@@ -817,6 +818,7 @@ async def approve_withdrawal(
         entity_id=r.id,
         actor_id=admin.id,
         target_user_id=r.user_id,
+        metadata=wallet_txn_metadata(txn),
     )
     try:
         from app.services.admin_events import publish_admin_event
@@ -854,6 +856,7 @@ async def reject_withdrawal(
         entity_id=r.id,
         actor_id=admin.id,
         target_user_id=r.user_id,
+        metadata={"amount": str(r.amount), "reason": payload.rejection_reason},
     )
     try:
         from app.services.admin_events import publish_admin_event

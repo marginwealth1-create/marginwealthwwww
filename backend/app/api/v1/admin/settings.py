@@ -414,6 +414,7 @@ async def list_audit(
     actions: str | None = None,
     entity_type: str | None = None,
     entity_types: str | None = None,
+    fund: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
     page: int = Query(default=1, ge=1),
@@ -433,9 +434,15 @@ async def list_audit(
       • entity_type       — single entity_type
       • entity_types      — CSV of entity_types (used together with
                             `actions` by the preset chips so e.g.
-                            "Deposit" chip narrows to
-                            action in {APPROVE, REJECT} AND
-                            entity_type = DepositRequest)
+                            "KYC" chip narrows to
+                            action in {APPROVE, REJECT, …} AND
+                            entity_type = KycSubmission)
+      • fund              — "in" / "out": money into / out of a user's
+                            wallet — the deposit (withdrawal) request rows
+                            plus the WALLET_ADJUST rows whose signed
+                            metadata.amount is a credit (debit), i.e. an
+                            admin's Add (Deduct) Fund. A credit-limit row
+                            has no amount, so it's in neither.
       • from_date / to_date — ISO timestamps; either bound is optional.
                               Inclusive lower, exclusive upper so a
                               day filter ("2026-05-21") naturally
@@ -540,7 +547,16 @@ async def list_audit(
     # Combine scope + super-admin-hide + field filters via $and so each one
     # narrows the result (a single merged dict would let a later $or key
     # clobber an earlier one — e.g. scope $or vs involving_user_id $or).
-    extra = [f for f in (scope_filter, hide_super_filter) if f is not None]
+    fund_filter: dict[str, Any] | None = None
+    if fund in ("in", "out"):
+        req, sign = ("DepositRequest", "^[^-]") if fund == "in" else ("WithdrawalRequest", "^-")
+        fund_filter = {
+            "$or": [
+                {"entity_type": req},
+                {"action": AuditAction.WALLET_ADJUST.value, "metadata.amount": {"$regex": sign}},
+            ]
+        }
+    extra = [f for f in (scope_filter, hide_super_filter, fund_filter) if f is not None]
     if extra:
         if q:
             q = {"$and": [*extra, q]}

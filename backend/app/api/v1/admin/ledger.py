@@ -19,7 +19,7 @@ from app.models.transaction import CASH_TYPES, TransactionType, WalletTransactio
 from app.models.user import User
 from app.schemas.common import APIResponse
 from app.services import wallet_service
-from app.services.audit_service import log_event
+from app.services.audit_service import log_event, wallet_txn_metadata
 from app.utils.decimal_utils import to_decimal
 
 router = APIRouter(prefix="/ledger", tags=["admin-ledger"])
@@ -138,10 +138,10 @@ async def manual_entry(
     )
     await log_event(
         action=AuditAction.WALLET_ADJUST,
-        entity_type="WalletTransaction",
+        entity_type="Wallet",
         entity_id=str(txn.id),
         actor_id=admin.id,
         target_user_id=user_id,
-        metadata={"amount": str(amount), "type": txn_type},
+        metadata=wallet_txn_metadata(txn),
     )
     return APIResponse(data={"transaction_id": str(txn.id)})

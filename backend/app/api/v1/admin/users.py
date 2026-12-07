@@ -936,6 +936,7 @@ async def wallet_adjust(
     admin: CurrentAdmin,
 ):
     from app.models.wallet import Wallet
+    from app.services.audit_service import wallet_txn_metadata  # noqa: PLC0415 — edit stays in this endpoint
     from app.utils.decimal_utils import to_decimal as _to_decimal
 
     amt = _to_decimal(payload.amount)
@@ -990,7 +991,7 @@ async def wallet_adjust(
         entity_id=str(txn.id),
         actor_id=admin.id,
         target_user_id=user_id,
-        metadata={"amount": str(payload.amount), "type": payload.transaction_type},
+        metadata=wallet_txn_metadata(txn),
     )
     return APIResponse(data={"transaction_id": str(txn.id), "amount": str(txn.amount)})
 

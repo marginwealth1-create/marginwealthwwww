@@ -111,6 +111,8 @@ const PRESETS: {
   entity_types?: string[];   // matches the entity_type strings the
                              // log_event helpers stamp (e.g. "Position",
                              // "DepositRequest", "WithdrawalRequest")
+  fund?: "in" | "out";       // money into / out of the wallet: the request
+                             // rows + the admin's Add / Deduct Fund rows
 }[] = [
   { id: "all", label: "All" },
   {
@@ -139,15 +141,15 @@ const PRESETS: {
   },
   {
     id: "deposit",
-    label: "Deposit",
-    actions: ["APPROVE", "REJECT"],
-    entity_types: ["DepositRequest"],
+    label: "Deposit / Add fund",
+    actions: ["APPROVE", "REJECT", "WALLET_ADJUST"],
+    fund: "in",
   },
   {
     id: "withdrawal",
-    label: "Withdrawal",
-    actions: ["APPROVE", "REJECT"],
-    entity_types: ["WithdrawalRequest"],
+    label: "Withdrawal / Deduct fund",
+    actions: ["APPROVE", "REJECT", "WALLET_ADJUST"],
+    fund: "out",
   },
   {
     id: "settlement",
@@ -251,6 +253,7 @@ function AuditLogsInner() {
       SettingsAPI.audit({
         actions: presetActions,
         entity_types: presetEntityTypes,
+        fund: activePreset?.fund,
         from_date: fromDate ? new Date(fromDate).toISOString() : undefined,
         to_date: toDate
           ? new Date(`${toDate}T23:59:59.999`).toISOString()
@@ -593,6 +596,24 @@ function fmtRate(v: any): string {
   return n.toLocaleString("en-IN", { maximumFractionDigits: 4 });
 }
 
+/** Request entity → the word the operator uses for it. */
+const REQUEST_LABELS: Record<string, string> = {
+  DepositRequest: "deposit",
+  WithdrawalRequest: "withdrawal",
+};
+
+/** " — balance ₹A → ₹B · note · reason: R" from a fund row's metadata;
+ *  each piece only when the row carries it (older rows don't). */
+function moneyTail(m: any): string {
+  const bal =
+    m.balance_before != null && m.balance_after != null
+      ? ` — balance ${fmtMoney(m.balance_before)} → ${fmtMoney(m.balance_after)}`
+      : "";
+  const note = m.narration ? ` · ${m.narration}` : "";
+  const reason = m.reason ? ` · reason: ${m.reason}` : "";
+  return bal + note + reason;
+}
+
 /** True when a value actually changed. Compares numerically when both
  *  sides parse as numbers (so "1302.40" == "1302.4"), else as strings. */
 function changed(a: any, b: any): boolean {
@@ -758,9 +779,19 @@ function fmtAuditMessage(row: any): { summary: string; tone: "normal" | "warn" }
       summary = `${actor} deleted ${target ? `${target}'s` : "a"} ${sym || "position"} record`;
       break;
     case "WALLET_ADJUST": {
-      const amt = m.amount != null ? ` by ${fmtMoney(m.amount)}` : "";
-      const kind = m.type ? ` (${m.type})` : "";
-      summary = `${actor} changed ${target ? `${target}'s` : "a user's"} wallet balance${amt}${kind}`;
+      const whose = target ? `${target}'s` : "a user's";
+      if (m.kind === "CREDIT_LIMIT") {
+        summary = `${actor} changed ${whose} credit limit by ${fmtMoney(m.delta)} (now ${fmtMoney(m.new_credit_limit)})`;
+      } else if (m.amount != null) {
+        const n = Number(m.amount);
+        const kind = m.type && m.type !== "ADJUSTMENT" ? ` (${m.type})` : "";
+        summary =
+          (n < 0
+            ? `${actor} deducted ${fmtMoney(-n)} fund from ${whose} wallet${kind}`
+            : `${actor} added ${fmtMoney(n)} fund to ${whose} wallet${kind}`) + moneyTail(m);
+      } else {
+        summary = `${actor} changed ${whose} wallet balance`;
+      }
       break;
     }
     case "BLOCK":
@@ -770,11 +801,16 @@ function fmtAuditMessage(row: any): { summary: string; tone: "normal" | "warn" }
       summary = `${actor} unblocked ${target || "a user"}`;
       break;
     case "APPROVE":
-      summary = `${actor} approved ${row.entity_type || "a request"}${target && target !== actor ? ` for ${target}` : ""}`;
+    case "REJECT": {
+      const verb = action === "APPROVE" ? "approved" : "rejected";
+      const req = REQUEST_LABELS[row.entity_type];
+      summary = req
+        ? `${actor} ${verb} ${target ? `${target}'s` : "a"} ${req}` +
+          (m.amount != null ? ` of ${fmtMoney(Math.abs(Number(m.amount)))}` : "") +
+          moneyTail(m)
+        : `${actor} ${verb} ${row.entity_type || "a request"}${target && target !== actor ? ` for ${target}` : ""}`;
       break;
-    case "REJECT":
-      summary = `${actor} rejected ${row.entity_type || "a request"}${target && target !== actor ? ` for ${target}` : ""}`;
-      break;
+    }
     case "LOGIN":
       summary = `${actor} logged in`;
       break;

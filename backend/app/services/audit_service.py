@@ -13,8 +13,23 @@ from typing import Any
 from beanie import PydanticObjectId
 
 from app.models.audit_log import AuditAction, AuditLog
+from app.models.transaction import WalletTransaction
 
 logger = logging.getLogger(__name__)
+
+
+def wallet_txn_metadata(txn: WalletTransaction) -> dict[str, Any]:
+    """The money an admin fund move's audit row carries: the signed amount
+    (the Audit Logs page's Deposit / Withdrawal chips split on its sign), the
+    ledger type and narration, the balance either side, and the ledger row."""
+    return {
+        "amount": str(txn.amount),
+        "type": txn.transaction_type.value,
+        "narration": txn.narration,
+        "balance_before": str(txn.balance_before),
+        "balance_after": str(txn.balance_after),
+        "transaction_id": str(txn.id),
+    }
 
 
 async def log_event(
