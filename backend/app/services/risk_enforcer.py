@@ -272,6 +272,45 @@ async def _squareoff_position(
         )
 
 
+async def _close_all(
+    user: User,
+    open_positions: list[Position],
+    reason: str,
+    marked: set[str],
+    shared_quotes: dict[str, Any] | None,
+) -> None:
+    """A stop-out closes EVERY open position at once (operator, 7 Dec: "75%
+    set hai, 76% gaya toh saare trade close"). One this sweep marked closes at
+    that mark — the close-side price the breach was computed against. One it
+    couldn't mark (its market is closed, or it has no live price) closes at
+    its last price: the last close side we have, else the last price seen,
+    else its own last fill. Until then they were skipped and sat open — 25 of
+    29 left behind by the 3-7 Dec stop-outs were NSE / NFO positions after
+    the close, some still open days later."""
+    tasks = []
+    for p in open_positions:
+        if str(p.id) not in marked:
+            tok = str(p.instrument.token)
+            try:
+                last = await market_data_service.get_display_ltp(tok)
+                if last > 0:
+                    pq = (shared_quotes.get(tok) if shared_quotes else None) or {}
+                    await position_service.refresh_unrealized_pnl(p, last, prefetched_quote=pq)
+            except Exception:  # noqa: BLE001 — p.ltp (its last fill) still closes it
+                logger.warning("stop_out_last_price_failed", extra={"position_id": str(p.id)}, exc_info=True)
+            logger.info(
+                "stop_out_close_at_last_price",
+                extra={"user_id": str(user.id), "symbol": p.instrument.symbol, "price": str(p.ltp)},
+            )
+        if not p.ltp or to_decimal(p.ltp) <= 0:
+            # No price at all: the engine refuses an exit with none, and the
+            # stop-out would re-send it every 250 ms (9 Jun, CL84388017 BTCUSD).
+            continue
+        tasks.append(_squareoff_position(user, p, reason, fill_at=to_decimal(p.ltp)))
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _enforce_for_user(
     user: User,
     open_positions: list[Position],
@@ -366,6 +405,7 @@ async def _enforce_for_user(
 
     total_unrealised = Decimal("0")
     bracket_fired_ids: set[str] = set()
+    marked: set[str] = set()  # positions this sweep priced (see _close_all)
     # Snapshotted lazily the first time a bracket actually fires this tick,
     # so the post-bracket close-ordering correction nets only the phantom
     # those fires create (not pre-existing / genuine settlement).
@@ -479,6 +519,7 @@ async def _enforce_for_user(
                 # round-trip inside a 0.5s sweep.
                 pq = (shared_quotes.get(str(p.instrument.token)) if shared_quotes else None) or {}
                 await position_service.refresh_unrealized_pnl(p, ltp, prefetched_quote=pq)
+                marked.add(str(p.id))
             except Exception:
                 logger.warning(
                     "risk_pnl_refresh_failed",
@@ -719,23 +760,6 @@ async def _enforce_for_user(
     # percentage check further down both reuse it.
     floating_loss = (-total_unrealised) if total_unrealised < 0 else Decimal("0")
 
-    # A force-close on a position whose feed is 0/stale (e.g. Infoway crypto
-    # dropped after a restart, or a Zerodha tick gap) can NEVER fill — the
-    # matching-engine zero-price guard rejects it as STALE_FEED. Both stop-out
-    # loops below would then re-issue that squareoff every 250 ms, spamming
-    # hundreds of failed orders while never flattening (observed 2026-06-09:
-    # CL84388017 BTCUSD ~1 squareoff/sec for minutes with the feed at 0). Skip
-    # such positions — they flatten on the first tick the feed returns.
-    # `ltp_map` was fetched once at the top of this tick.
-    def _ltp_ok(tok: str) -> bool:
-        v = ltp_map.get(tok)
-        if v is None:
-            return False
-        try:
-            return float(str(v)) > 0
-        except Exception:
-            return False
-
     # ── Zero / negative-capital stop-out (was: `if balance <= 0: return`) ─
     # The whole-pool denominator (available + used_margin + credit_limit)
     # can legitimately reach 0: realised losses floored the wallet to 0 with
@@ -760,22 +784,7 @@ async def _enforce_for_user(
                 },
             )
             _zc_reason = f"stop_out_zero_capital_loss={floating_loss:.2f}"
-            _zc_tasks = []
-            for p in open_positions:
-                seg = getattr(p, "segment_type", None) or getattr(
-                    p.instrument, "segment", None
-                )
-                if _segment_closed(str(seg) if seg else None):
-                    continue
-                if not _ltp_ok(p.instrument.token):
-                    continue
-                # Same trigger-price pin as the main stop-out below — book
-                # at the close-side mark the breach saw, not a later tick.
-                _zc_tasks.append(
-                    _squareoff_position(user, p, _zc_reason, fill_at=to_decimal(p.ltp))
-                )
-            if _zc_tasks:
-                await asyncio.gather(*_zc_tasks, return_exceptions=True)
+            await _close_all(user, open_positions, _zc_reason, marked, shared_quotes)
             _warning_armed[user_id_str] = True
         return
 
@@ -920,34 +929,12 @@ async def _enforce_for_user(
         # from pre-existing / genuine shortfall.
         settlement_before = to_decimal(wallet.settlement_outstanding)
         _so_reason = f"stop_out_loss_{loss_pct:.2f}>={stop_pct}"
-        _so_tasks = []
-        for p in open_positions:
-            seg = getattr(p, "segment_type", None) or getattr(
-                p.instrument, "segment", None
-            )
-            if _segment_closed(str(seg) if seg else None):
-                continue
-            if not _ltp_ok(p.instrument.token):
-                continue
-            # Book the stop-out close at the SAME close-side mark the breach
-            # was computed against (`p.ltp` was just set by
-            # refresh_unrealized_pnl to the bid-for-long / ask-for-short
-            # price this tick). Without this the squareoff filled at the
-            # LIVE price a fraction of a second later — which, if the tick
-            # had bounced back, booked a PROFIT on a position that was
-            # force-closed FOR A LOSS. Operators (and users) read that as
-            # "profit trade me stop-out kyun?". Pinning the fill to the
-            # trigger mark makes the realised P&L equal the floating loss
-            # that fired the stop-out — same approach SL/TP brackets already
-            # use. The matching engine still clamps it to ±1% of live
-            # bid/ask, so a stale mark can't book an absurd price.
-            _so_tasks.append(
-                _squareoff_position(user, p, _so_reason, fill_at=to_decimal(p.ltp))
-            )
-        # Fire all stop-out closes in parallel — was sequential (N awaits),
-        # now all matching-engine runs happen concurrently.
-        if _so_tasks:
-            await asyncio.gather(*_so_tasks, return_exceptions=True)
+        # Every position closes at once, a marked one at the close-side mark
+        # the breach was computed against (not a later tick: a bounce would
+        # book a PROFIT on a position force-closed FOR A LOSS — "profit trade
+        # me stop-out kyun?"). The engine still clamps a mark to ±1% of a live
+        # bid/ask, so a stale mark can't book an absurd price.
+        await _close_all(user, open_positions, _so_reason, marked, shared_quotes)
         # Close-ordering correction: net any settlement booked during this
         # batch back against the margin the same batch just freed, so the
         # wallet never lingers in the contradictory "high available_balance
