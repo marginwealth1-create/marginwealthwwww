@@ -112,15 +112,19 @@ def add_business_days(d: date, n: int) -> date:
 
 
 # ── Segment-aware market-close helpers ───────────────────────────────
-# Drives the auto MIS→NRML / carry-forward rollover loop (the minute the
-# per-position Carry-Forward decision runs: ON → carry, OFF → square off).
-# Operator-set rollover times for this platform: NSE/BSE 16:00 IST, MCX
-# 23:40 IST. The international markets and crypto roll at 03:30 IST
-# (INTL_ROLLOVER); NSE currency futures (CDS) are not rolled.
-# NOTE: these ONLY affect the rollover + `is_after_close` (pending-order
-# firing / risk-EOD) — NEW order acceptance is gated by live-feed staleness,
-# so moving these does not open a stale-price trading window.
-NSE_BSE_CLOSE: time = time(15, 41)  # operator: market close + CF rollover
+# The close is where trading ends: `is_after_close` stops the risk loop's
+# SL / TP / mark and the pending-order poller's fills, and parked DAY orders
+# expire. The carry-forward rollover (the minute the per-position
+# Carry-Forward decision runs: ON → carry, OFF → square off) runs at
+# NSE_BSE_ROLLOVER for NSE/BSE, MCX close + 1 min for MCX. The international
+# markets and crypto roll at 03:30 IST (INTL_ROLLOVER); NSE currency futures
+# (CDS) are not rolled. NEW order acceptance is gated by the admin market
+# hours (market_hours_service), not by these.
+# NSE closes at 15:30. It was 15:41, the rollover minute, so on the closing
+# ticks Kite streams till ~15:40 a parked LIMIT filled (3 Dec 15:34, QPOWER)
+# and an SL fired (30 Nov 15:31, INFY FUT) after the close.
+NSE_BSE_CLOSE: time = time(15, 30)
+NSE_BSE_ROLLOVER: time = time(15, 41)  # operator: CF rollover, after the closing ticks
 MCX_CLOSE: time = time(23, 55)  # operator 2026-11-03; also order_validator, user positions exit
 # guard, zerodha _feed_expected_now, frontend-user lib/marketHours.ts — change together
 # Forex and the US stock / index / commodity CFDs close their day at 17:00

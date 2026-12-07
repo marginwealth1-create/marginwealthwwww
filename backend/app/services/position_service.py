@@ -2811,7 +2811,8 @@ async def intraday_to_carry_loop(interval_sec: float = 60.0) -> None:
     """Wake every minute; once per IST day per segment group, at its sweep
     time, run `convert_intraday_to_carry` against that group.
 
-        • NSE/BSE/F&O → 15:41, the platform's NSE close (operator-set)
+        • NSE/BSE/F&O → 15:41 (NSE_BSE_ROLLOVER, operator-set), after
+          the 15:30 close's last ticks
         • MCX         → close + 1 min
         • Forex / US stocks / indices / commodity CFDs → 03:30, Tue-Sat
           (the Mon-Fri sessions' close)
@@ -2835,7 +2836,7 @@ async def intraday_to_carry_loop(interval_sec: float = 60.0) -> None:
         INTL_SEGMENTS,
         INDIAN_EQUITY_FNO_SEGMENTS,
         MCX_CLOSE,
-        NSE_BSE_CLOSE,
+        NSE_BSE_ROLLOVER,
         MCX_SEGMENTS,
         now_ist,
     )
@@ -2845,7 +2846,7 @@ async def intraday_to_carry_loop(interval_sec: float = 60.0) -> None:
     _intraday_loop_stop = False
 
     groups = (
-        ("INDIAN_EQUITY_FNO", INDIAN_EQUITY_FNO_SEGMENTS, rollover_fire_time(NSE_BSE_CLOSE, 0)),
+        ("INDIAN_EQUITY_FNO", INDIAN_EQUITY_FNO_SEGMENTS, NSE_BSE_ROLLOVER),
         ("MCX", MCX_SEGMENTS, rollover_fire_time(MCX_CLOSE, 1)),
         ("INTL", INTL_SEGMENTS, INTL_ROLLOVER),
         ("CRYPTO", CRYPTO_SEGMENTS, INTL_ROLLOVER),

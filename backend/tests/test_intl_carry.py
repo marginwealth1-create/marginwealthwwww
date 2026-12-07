@@ -21,7 +21,7 @@ from app.models.netting import NettingSegment, SuperAdminSegmentOverride
 from app.models.user import User, UserRole, UserStatus
 from app.services import netting_service
 from app.services.position_service import rollover_fire_at
-from app.utils.time_utils import INTL_ROLLOVER, NSE_BSE_CLOSE
+from app.utils.time_utils import INTL_ROLLOVER, NSE_BSE_ROLLOVER
 
 _DB = f"{settings.MONGODB_DB_NAME}_test_intl_carry"
 TUE, SAT, SUN, MON = date(2026, 11, 17), date(2026, 11, 21), date(2026, 11, 22), date(2026, 11, 23)
@@ -36,9 +36,9 @@ def test_intl_rolls_at_0330_tuesday_to_saturday_crypto_every_day():
     ]
     assert {rollover_fire_at("CRYPTO", INTL_ROLLOVER, d) for d in (TUE, SAT, SUN, MON)} == {time(3, 30)}
     # The Indian groups keep their weekday close, and a Muhurat session's.
-    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_CLOSE, SAT) is None
-    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_CLOSE, TUE) == NSE_BSE_CLOSE
-    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_CLOSE, SUN, time(19, 15)) == time(19, 16)
+    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_ROLLOVER, SAT) is None
+    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_ROLLOVER, TUE) == NSE_BSE_ROLLOVER
+    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_ROLLOVER, SUN, time(19, 15)) == time(19, 16)
     assert rollover_fire_at("INTL", INTL_ROLLOVER, SUN, time(19, 15)) is None
 
 

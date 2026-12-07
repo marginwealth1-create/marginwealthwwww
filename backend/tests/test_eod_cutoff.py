@@ -19,6 +19,8 @@ from app.services.eod_order_cleanup import (
     order_expired,
     parse_cutoff,
 )
+from app.services.position_service import rollover_fire_at
+from app.utils.time_utils import NSE_BSE_ROLLOVER, is_after_close
 
 AFTERNOON = datetime(2026, 9, 18, 16, 0)
 
@@ -102,25 +104,38 @@ def _ist(day, hh, mm):  # Oct 2026: 29 Thu, 30 Fri, 31 Sat, 2 Nov Mon
     return datetime(2026, 10 if day > 2 else 11, day, hh, mm, tzinfo=IST)
 
 
-def test_nse_order_placed_today_expires_at_the_1541_close_same_day():
+def test_nse_trading_stops_at_1530_the_carry_forward_still_rolls_at_1541():
+    # 3 Dec 15:34 the poller filled a parked QPOWER LIMIT and 30 Nov 15:31 the
+    # risk loop fired an INFY FUT SL: both gate on is_after_close, which held
+    # NSE open till the 15:41 rollover while Kite streamed closing ticks.
+    for seg in ("NSE_EQ", "NFO_FUTURE", "BFO_OPTION"):
+        assert not is_after_close(seg, _ist(29, 15, 29)), seg
+        assert is_after_close(seg, _ist(29, 15, 31)) and is_after_close(seg, _ist(29, 15, 40)), seg
+    assert not is_after_close("MCX_FUTURE", _ist(29, 15, 34))
+    assert rollover_fire_at("INDIAN_EQUITY_FNO", NSE_BSE_ROLLOVER, _ist(29, 0, 0).date()) == time(15, 41)
+
+
+def test_nse_order_placed_today_expires_at_the_1530_close_same_day():
     # The old sweep only expired orders from BEFORE today → they lived 1-2 days.
     placed = _ist(29, 10, 0)
-    assert not order_expired("NFO_OPTION", placed, _ist(29, 15, 40), None)
-    assert order_expired("NFO_OPTION", placed, _ist(29, 15, 41), None)
-    assert order_expired("NSE_EQUITY", placed, _ist(29, 15, 42), None)
+    assert not order_expired("NFO_OPTION", placed, _ist(29, 15, 29), None)
+    assert order_expired("NFO_OPTION", placed, _ist(29, 15, 30), None)
+    assert order_expired("NSE_EQUITY", placed, _ist(29, 15, 31), None)
 
 
 def test_order_placed_after_close_gets_the_next_session():
-    placed = _ist(29, 16, 0)
+    # Placed 15:35, after the close (an AMO): it lives through the next session.
+    placed = _ist(29, 15, 35)
+    assert not order_expired("NSE_INDEX_OPTION_SELL", placed, _ist(29, 15, 45), None)
     assert not order_expired("NSE_INDEX_OPTION_SELL", placed, _ist(30, 15, 0), None)
-    assert order_expired("NSE_INDEX_OPTION_SELL", placed, _ist(30, 15, 42), None)
+    assert order_expired("NSE_INDEX_OPTION_SELL", placed, _ist(30, 15, 31), None)
 
 
 def test_friday_evening_order_survives_the_weekend():
     placed = _ist(30, 18, 0)
     assert not order_expired("NFO_FUTURE", placed, _ist(31, 16, 0), None)
     assert not order_expired("NFO_FUTURE", placed, _ist(2, 10, 0), None)
-    assert order_expired("NFO_FUTURE", placed, _ist(2, 15, 42), None)
+    assert order_expired("NFO_FUTURE", placed, _ist(2, 15, 31), None)
 
 
 def test_mcx_expires_after_the_mcx_close():
