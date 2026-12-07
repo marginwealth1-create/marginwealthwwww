@@ -125,6 +125,45 @@ def _ask_feed(token: str) -> None:
         fire_and_forget(zerodha.subscribe_tokens_on_demand([int(token)]), label="engine_cold_subscribe")
 
 
+async def _instant_stop_out_error(
+    order: Order, fill_price: Decimal, close_side: Decimal | None
+) -> str | None:
+    """Why an entry can't fill: marked at the close side it is about to be
+    marked at, it's already past the user's stop-out line, so the risk loop
+    would close it a second later having lost more than the stop-out allows.
+    7 Dec, NHMWS8: SILVER26DEC161000CE ×30 bought at the ask 8559.5 with the
+    bid at 8112.5 — −13,410 on a 5,390 balance, stopped out at 262%."""
+    if not close_side or close_side <= 0:
+        return None
+    per_unit = fill_price - close_side if order.action == OrderAction.BUY else close_side - fill_price
+    if per_unit <= 0:
+        return None
+    fx = (
+        to_decimal(market_data_service.get_usd_inr_rate())
+        if market_data_service.is_usd_quoted_segment(order.instrument.segment)
+        else Decimal(1)
+    )
+    loss = per_unit * to_decimal(order.quantity) * fx
+    try:
+        risk = (await netting_service.get_effective_risk(str(order.user_id)))["settings"]
+    except Exception:  # noqa: BLE001 — the stop-out loop still covers the position
+        logger.warning("instant_stop_out_check_skipped", exc_info=True)
+        return None
+    stop_pct = to_decimal(risk.get("stopOutPercent") or 0)
+    if stop_pct <= 0:
+        return None
+    from app.services.risk_enforcer import _wallet_balance  # noqa: PLC0415 — import cycle
+
+    balance = _wallet_balance(await wallet_service.get_or_create(order.user_id))
+    if balance > 0 and loss * 100 < balance * stop_pct:
+        return None
+    return (
+        f"{order.instrument.symbol}: the spread right now costs ₹{quantize_money(loss)} "
+        f"the moment this order fills — past your {stop_pct}% stop-out on a "
+        f"₹{quantize_money(balance)} balance, so it would be closed at once. Order not placed."
+    )
+
+
 async def execute_market_order(
     order: Order,
     *,
@@ -453,6 +492,14 @@ async def execute_market_order(
             is_closing = True
         elif cur_qty < 0 and order.action == OrderAction.BUY:
             is_closing = True
+
+    # An entry already past the stop-out line as it fills. Exits never are.
+    if order.order_type == OrderType.MARKET and not order.is_squareoff and not is_closing:
+        _serr = await _instant_stop_out_error(
+            order, fill_price, (bid if order.action == OrderAction.BUY else ask) or raw_ltp
+        )
+        if _serr:
+            raise OrderRejectedError(_serr, code="INSTANT_STOP_OUT")
 
     charge_on = (
         netting_resolved.get("settings", {}).get("charge_on")
