@@ -23,6 +23,7 @@ from app.models.order import InstrumentRef, Order, OrderStatus
 from app.models.position import Position, PositionStatus, UserPositionTracker
 from app.models.position_settlement import PositionSettlement
 from app.models.trade import LIVE_FILL, Trade
+from app.services import wallet_service
 from app.utils.decimal_utils import (
     ZERO,
     add,
@@ -2239,8 +2240,8 @@ def plan_carry(
     """Portfolio-FIFO carry plan for one user's book → {key: carriable qty}.
 
     `items` = (key, qty, overnight_margin, square_brokerage, step), OLDEST
-    first. `available` = free cash + the margin these positions lock + the
-    floating P&L (credit limit not counted). If the whole book's overnight
+    first. `available` = equity less the margin the user's other open
+    positions keep locked (_carry_funds). If the whole book's overnight
     margin fits, everything carries in full. Otherwise the oldest positions
     are squared first — each frees its overnight margin LESS the brokerage
     its square books — and the position where the shortfall closes carries
@@ -2373,22 +2374,41 @@ async def _square_brokerage(p: Position, mark: Decimal) -> Decimal:
         return Decimal(0)
 
 
-async def _floating_pnl(user_id: Any) -> Decimal:
-    """Live floating P&L of the user's whole open book, marked at the exit
-    side by refresh_unrealized_pnl — the same helper the risk enforcer and
-    the positions page use (the stored field can be stale)."""
+async def _carry_funds(wallet: Any, rolling: set[Any]) -> Decimal:
+    """What funds tonight's carry of the `rolling` positions (ids): the
+    user's EQUITY (wallet_service.equity_of — the Equity tile; the floating
+    P&L of the whole open book, live at the exit side by
+    refresh_unrealized_pnl as the risk enforcer and positions page mark it)
+    less the margin every OTHER open position keeps locked through this
+    rollover (another group's book, a contract left to the expiry job).
+
+    Equity counts every open position's margin once, through used margin;
+    the rolling positions' share of it is theirs to re-use for the carry,
+    the rest stays locked and can't fund it:
+
+        equity = available + used + floating      used = rolling + others
+        funds  = equity − others = available + rolling locked + floating
+        need   = Σ overnight margin of the rolling positions (plan_carry)
+
+    e.g. available ₹2,000, floating +₹8,000; an MCX leg rolls with ₹1,000
+    locked and ₹9,000 overnight margin; a crypto leg keeps ₹3,000 locked.
+    Equity 2,000 + 4,000 + 8,000 = ₹14,000, funds 14,000 − 3,000 = ₹11,000
+    ≥ ₹9,000: carries in full, though the cash alone (₹3,000) is short.
+    Floating −₹2,000 instead: equity ₹4,000, funds ₹1,000, ₹8,000 short."""
     from app.services.market_data_service import get_ltp
 
-    total = Decimal(0)
+    floating = locked_elsewhere = Decimal(0)
     for p in await Position.find(
-        Position.user_id == user_id, Position.status == PositionStatus.OPEN
+        Position.user_id == wallet.user_id, Position.status == PositionStatus.OPEN
     ).to_list():
         try:
             await refresh_unrealized_pnl(p, await get_ltp(p.instrument.token))
         except Exception:  # noqa: BLE001
             pass
-        total += to_decimal(p.unrealized_pnl or 0)
-    return total
+        floating += to_decimal(p.unrealized_pnl or 0)
+        if p.id not in rolling:
+            locked_elsewhere += to_decimal(p.margin_used or 0)
+    return wallet_service.equity_of(wallet, floating) - locked_elsewhere
 
 
 async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> dict[str, int]:
@@ -2399,8 +2419,9 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
        user didn't opt in to carry (per-position toggle) and segments with
        `selling_overnight=false` are squared whole.
     2. Per user a portfolio-FIFO plan (plan_carry) sizes what carries:
-       funds = free cash + margin the group locks + floating P&L (credit
-       limit NOT counted); need = Σ overnight margin at the exit-side mark.
+       funds = equity − the margin the user's other open positions keep
+       locked (_carry_funds; credit limit NOT counted); need = Σ overnight
+       margin at the exit-side mark.
     3. Squares are MARKET is_squareoff orders filled at the exit-side mark
        (the feed is often dead at the close). A carried MIS position locks
        the overnight-margin delta and flips to NRML; a flip that can't be
@@ -2599,13 +2620,11 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
         items.sort(key=lambda it: it[0].opened_at.timestamp() if it[0].opened_at else float("-inf"))
         try:
             wallet = await wallet_service.get_or_create(uid)
-            floating = await _floating_pnl(uid)
+            available = await _carry_funds(wallet, {p.id for p, _s, _m in items})
         except Exception:  # noqa: BLE001
             logger.exception("cf_funds_read_failed", extra={"user_id": str(uid)})
             out["skipped"] += len(items)
             continue
-        locked = sum((to_decimal(p.margin_used) for p, _s, _m in items), Decimal(0))
-        available = to_decimal(wallet.available_balance) + locked + floating
 
         plan_items = []
         for pos, s, mark in items:

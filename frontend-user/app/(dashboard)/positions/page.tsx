@@ -543,6 +543,15 @@ export default function PositionsPage() {
         .reduce((s, p) => s + holdingMarginFor(p), 0),
     [open],
   );
+  // The Infoway legs' locked margin — kept through the Indian rollover, so
+  // it can't fund the carry above (see WalletStatusStrip's CF Extra Needed).
+  const lockedOutsideCf = useMemo(
+    () =>
+      (open ?? [])
+        .filter((p: any) => isInfowayPosition(p))
+        .reduce((s, p) => s + Number(p.margin_used ?? 0), 0),
+    [open],
+  );
 
   // ── Actions ─────────────────────────────────────────────────────────
 
@@ -1436,6 +1445,7 @@ export default function PositionsPage() {
         wallet={wallet}
         m2m={totalMtm}
         cfRequired={requiredMargin}
+        lockedOutsideCf={lockedOutsideCf}
         showCfRequired={tab === "active"}
       />
 
@@ -1732,17 +1742,20 @@ export default function PositionsPage() {
  * `m2m` is the live floating P&L computed from WS LTPs in the parent
  * (matches the table rows exactly). `cfRequired` is the carry-forward
  * margin requirement summed across INDIAN segments only — Infoway-fed
- * positions are already in carry mode by default.
+ * positions are already in carry mode by default; `lockedOutsideCf` is the
+ * margin those positions lock.
  */
 function WalletStatusStrip({
   wallet,
   m2m,
   cfRequired,
+  lockedOutsideCf,
   showCfRequired = true,
 }: {
   wallet: any;
   m2m: number;
   cfRequired: number;
+  lockedOutsideCf: number;
   /** Drop the CF Required + CF Extra tiles when false — used on the
    *  Position tab so the wallet row stays at 4 tiles. Active tab keeps
    *  both on (6 tiles) because that's where carry-forward planning
@@ -1753,19 +1766,17 @@ function WalletStatusStrip({
   const used = Number(wallet?.used_margin ?? 0);
   const balance = available + used;
   const equity = balance + m2m;
-  // CF Extra Needed — the actual CASH SHORTFALL to carry the position(s)
-  // overnight. To roll into NRML the user needs `cfRequired` locked; the
-  // intraday `used` margin is released and re-locked, so the funds that can
-  // meet it are the FULL balance (available + used). If the balance already
-  // covers cfRequired the user needs to add nothing → ₹0 (green); otherwise
-  // it's the deposit they must top up → red.
-  //   balance = ₹12,687, cfRequired = ₹7,500 → extra needed ₹0 (affordable)
-  //   balance = ₹5,000,  cfRequired = ₹7,500 → extra needed ₹2,500
-  // (Earlier this showed `cfRequired - used` = the additional margin that
-  // would be blocked at rollover, but that read as a scary red number even
-  // when the wallet could easily afford the carry — operator flagged it as
-  // wrong. The shortfall against balance is the meaningful "needed" figure.)
-  const cfExtraNeeded = Math.max(0, cfRequired - balance);
+  // CF Extra Needed — what the user must add for the carry to fit, judged on
+  // EQUITY like the EOD rollover (position_service._carry_funds): balance +
+  // live M2M, so it moves with the market and a floating profit counts.
+  // Equity holds every position's locked margin; the Infoway legs' share
+  // stays locked overnight and isn't in cfRequired, so it comes off the
+  // funds — the rest (the intraday margin the carried legs lock) is theirs.
+  //   balance ₹5,000, M2M +₹4,000, cfRequired ₹7,500 → equity ₹9,000 → ₹0
+  //   balance ₹9,000, M2M −₹3,000, cfRequired ₹7,500 → equity ₹6,000 → ₹1,500
+  // (Operator: "Carry forward equity se check karna … carry need me paisa
+  // nahi rahega toh trade close". Before it was cfRequired − balance.)
+  const cfExtraNeeded = Math.max(0, cfRequired - (equity - lockedOutsideCf));
   return (
     <div
       className={cn(
@@ -1786,7 +1797,7 @@ function WalletStatusStrip({
           <WalletTile
             label="CF Required"
             value={formatINR(cfRequired)}
-            valueClass={cfRequired > balance ? "text-red-500" : undefined}
+            valueClass={cfExtraNeeded > 0 ? "text-red-500" : undefined}
           />
           <WalletTile
             label="CF Extra Needed"

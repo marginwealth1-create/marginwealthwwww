@@ -760,6 +760,9 @@ export function LiveTradeStatsDialog({
     Number(data?.available_balance ?? 0) +
     Number(data?.margin_used ?? 0) +
     live.floating_pnl;
+  // Carry is judged on equity (the server's cf_extra_needed, the EOD
+  // rollover); re-derived from the live equity so it ticks with the P/L.
+  const liveCfExtra = Math.max(0, Number(data?.cf_total_eod ?? 0) - liveEquity);
 
   const open_positions = live.rows;
 
@@ -827,9 +830,9 @@ export function LiveTradeStatsDialog({
                 />
                 <StatCard
                   label="CF Extra Needed"
-                  value={_fmtINR(data.cf_extra_needed)}
+                  value={_fmtINR(liveCfExtra)}
                   valueClass={
-                    Number(data.cf_extra_needed) > 0
+                    liveCfExtra > 0
                       ? "text-red-500"
                       : "text-emerald-500"
                   }

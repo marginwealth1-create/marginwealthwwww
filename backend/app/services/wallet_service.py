@@ -136,6 +136,14 @@ def _balance_total(w: Wallet) -> Decimal:
     return add(w.available_balance, w.credit_limit)
 
 
+def equity_of(w: Wallet, floating_pnl: Any) -> Decimal:
+    """Equity: balance (available + used margin) + floating P&L, in INR — the
+    Equity the wallet summary, the positions page and the admin's Live Trade
+    Stats show, and what the EOD carry is judged on. Credit limit and free
+    bonus are not in it (only the risk enforcer's stop-out base adds them)."""
+    return add(w.available_balance, w.used_margin, floating_pnl)
+
+
 async def adjust(
     user_id: str | PydanticObjectId,
     amount: Decimal | float | int | str,
@@ -1603,7 +1611,7 @@ async def summary(user_id: str | PydanticObjectId) -> dict[str, Any]:
     # between those two fields; in the trader-facing presentation we
     # add them back to show one number.
     bal = add(avail, used)
-    equity = add(bal, float_pnl)
+    equity = equity_of(w, float_pnl)
 
     # `open_margin_sum` SHOULD equal `used` in steady state, but the
     # per-position field is the authoritative truth (the wallet field

@@ -1357,7 +1357,7 @@ async def live_trade_stats(
       • equity           — available + used + floating P&L
       • cf_total_eod     — sum of overnight margin needed for every
                            currently-open MIS/NRML position at EOD rates
-      • cf_extra_needed  — max(0, cf_total_eod − wallet free balance)
+      • cf_extra_needed  — max(0, cf_total_eod − equity)
       • weekly_net_pnl   — this IST week's (Mon 00:00 → now) Billing
                            statement Net P&L (tradebook_builder.booked), the
                            Users list's Weekly PnL
@@ -1548,9 +1548,11 @@ async def live_trade_stats(
             }
         )
 
-    free_balance = available + credit_limit
-    cf_extra_needed = max(0.0, cf_total_eod - free_balance)
-    equity = available + used_margin + floating_pnl
+    # The carry is judged on equity, as the EOD rollover judges it. Equity
+    # counts every open position's locked margin and cf_total_eod every open
+    # position's overnight margin, so the two compare like-for-like.
+    equity = float(wallet_service.equity_of(wallet, floating_pnl))
+    cf_extra_needed = max(0.0, cf_total_eod - equity)
 
     return APIResponse(
         data={
