@@ -123,7 +123,7 @@ function AuthLayoutInner({ children }: { children: React.ReactNode }) {
     <main className="dark relative flex min-h-screen flex-col overflow-hidden bg-[#060914] text-foreground">
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_40%_at_50%_0%,rgba(16,185,129,0.16),transparent_65%),radial-gradient(ellipse_50%_45%_at_10%_100%,rgba(230,184,57,0.12),transparent_60%),radial-gradient(ellipse_50%_45%_at_90%_100%,rgba(59,91,219,0.18),transparent_60%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_40%_at_50%_0%,rgba(59,91,219,0.22),transparent_65%),radial-gradient(ellipse_50%_45%_at_10%_100%,rgba(230,184,57,0.12),transparent_60%),radial-gradient(ellipse_50%_45%_at_90%_100%,rgba(59,91,219,0.18),transparent_60%)]"
       />
       <div
         aria-hidden
