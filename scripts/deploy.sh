@@ -102,6 +102,18 @@ if [ "$backend_changed" = "1" ]; then
     echo "  reloading marginwealth-backend.service (rolling, code-only)…"
     sudo systemctl reload marginwealth-backend || sudo systemctl restart marginwealth-backend
   fi
+  # The risk sweep's own service (deploy/systemd/marginwealth-risk.service),
+  # once installed. Its old workers release their shards as the new ones
+  # boot; the web workers don't step in for that short a gap.
+  if systemctl is-enabled --quiet marginwealth-risk 2>/dev/null; then
+    if [ "$backend_deps_changed" = "1" ]; then
+      echo "  restarting marginwealth-risk.service (deps changed)…"
+      sudo systemctl restart marginwealth-risk
+    else
+      echo "  reloading marginwealth-risk.service…"
+      sudo systemctl reload marginwealth-risk || sudo systemctl restart marginwealth-risk
+    fi
+  fi
 fi
 
 # ── 3) Frontend user ───────────────────────────────────────────────

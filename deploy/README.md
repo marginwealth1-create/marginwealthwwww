@@ -42,6 +42,8 @@ Paste:
 ```
 marginwealth ALL=(root) NOPASSWD: /usr/bin/systemctl restart marginwealth-backend
 marginwealth ALL=(root) NOPASSWD: /usr/bin/systemctl reload marginwealth-backend
+marginwealth ALL=(root) NOPASSWD: /usr/bin/systemctl restart marginwealth-risk
+marginwealth ALL=(root) NOPASSWD: /usr/bin/systemctl reload marginwealth-risk
 marginwealth ALL=(root) NOPASSWD: /usr/bin/journalctl -u marginwealth-backend --no-pager -n 20
 marginwealth ALL=(root) NOPASSWD: /usr/bin/systemctl reload nginx
 marginwealth ALL=(root) NOPASSWD: /usr/sbin/nginx -t

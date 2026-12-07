@@ -56,6 +56,16 @@ class Settings(BaseSettings):
     # process wins `leader:feed` and drives the feed on its own event loop.
     RUN_FEED_LOOP: bool = True
 
+    # What this process runs besides HTTP. "all" (DEFAULT) = everything —
+    # today's single service. "risk" = ONE dedicated service with no traffic
+    # (deploy/systemd/marginwealth-risk.service): the risk shards and nothing
+    # else, so the SL / TP / stop-out sweep never queues behind HTTP and
+    # WebSocket work (7 Dec on the web workers: 0.45 s p50, 6.8 s max in NSE
+    # hours, its 9 ms Mongo reads taking 260 ms). "web" = the gunicorn HTTP
+    # service beside it: a risk shard only while the risk service has sent no
+    # heartbeat for a minute, handed back when it returns.
+    PROCESS_ROLE: str = "all"
+
     # ── Risk-loop sharding (horizontal scale of SL/TP/stop-out) ──────────
     # Number of shards the risk_enforcer is split across. DEFAULT 1 =
     # single-worker, co-located on `leader:feed`, prices read in-process —

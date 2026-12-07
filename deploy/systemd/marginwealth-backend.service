@@ -46,6 +46,9 @@ WorkingDirectory=/opt/marginwealth/backend
 # 4 vCPU box → 3 workers leaves headroom for the Next.js PM2 apps + nginx.
 # gunicorn reads WEB_CONCURRENCY automatically when --workers is omitted.
 Environment=WEB_CONCURRENCY=3
+# The risk sweep runs in marginwealth-risk.service; these workers stand by
+# and take a risk shard only after its heartbeat has been gone a minute.
+Environment=PROCESS_ROLE=web
 # Load the application secrets/config.
 EnvironmentFile=/opt/marginwealth/backend/.env
 

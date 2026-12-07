@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Any, AsyncIterator
 
 import sentry_sdk
@@ -32,6 +35,8 @@ from app.core.database import close_database, healthcheck as db_health, init_dat
 from app.core.exceptions import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.core.redis_client import (
+    cache_get,
+    cache_set,
     close_redis,
     healthcheck as redis_health,
     init_redis,
@@ -352,6 +357,78 @@ def _risk_shard_release(shard_id: int) -> None:
     _risk_shard_admit_denials.pop(shard_id, None)
 
 
+# ── Dedicated risk service (PROCESS_ROLE=risk) and its web-worker backup ─────
+# The risk service sets RISK_SERVICE_KEY every few seconds. A web worker
+# (PROCESS_ROLE=web) runs a risk shard only once that has been missing for
+# _RISK_SERVICE_GONE_SEC — longer than a deploy's restart of the service — and
+# hands the shard back as soon as the key reappears. A booting web worker
+# assumes the service is there, so it never races the service's own boot.
+RISK_SERVICE_KEY = "risk:service:alive"
+_RISK_SERVICE_BEAT_SEC = 5.0
+_RISK_SERVICE_GONE_SEC = 60.0
+_risk_service_seen = time.monotonic()
+
+
+def _risk_service_alive(within_sec: float) -> bool:
+    return time.monotonic() - _risk_service_seen < within_sec
+
+
+def _risk_backup_admit(shard_id: int) -> bool:
+    return not _risk_service_alive(_RISK_SERVICE_GONE_SEC) and _risk_shard_admit(shard_id)
+
+
+async def _risk_service_beat() -> None:
+    """Risk service: say it's alive."""
+    while True:
+        try:
+            await cache_set(RISK_SERVICE_KEY, 1, ttl_sec=int(3 * _RISK_SERVICE_BEAT_SEC))
+        except Exception:  # noqa: BLE001
+            logger.debug("risk_service_beat_failed", exc_info=True)
+        await asyncio.sleep(_RISK_SERVICE_BEAT_SEC)
+
+
+async def _risk_service_watch() -> None:
+    """Web worker: note when the risk service last said it's alive."""
+    global _risk_service_seen  # noqa: PLW0603 — read by the shard gates
+    while True:
+        try:
+            if await cache_get(RISK_SERVICE_KEY):
+                _risk_service_seen = time.monotonic()
+        except Exception:  # noqa: BLE001
+            logger.debug("risk_service_watch_failed", exc_info=True)
+        await asyncio.sleep(_RISK_SERVICE_BEAT_SEC)
+
+
+async def _risk_backup_run(shard_id: int, sweep: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """A web worker holding a shard's lock: sweep until the risk service is
+    back, then end the sweep so the lock is released to it."""
+    from app.services import risk_enforcer  # noqa: PLC0415 — as the other lifespan imports
+
+    task: asyncio.Task[None] = asyncio.create_task(sweep())
+    try:
+        while not task.done() and not _risk_service_alive(2 * _RISK_SERVICE_BEAT_SEC):  # noqa: ASYNC110 — set by another task
+            await asyncio.sleep(_RISK_SERVICE_BEAT_SEC)
+    finally:
+        risk_enforcer._running_shards.discard(shard_id)  # the sweep ends after its tick
+    await task
+
+
+async def _risk_backup_shard(shard_id: int, num_shards: int, interval_sec: float) -> None:
+    """A web worker's standby for shard `shard_id` (see RISK_SERVICE_KEY)."""
+    from app.core.leader_lock import leader_elected  # noqa: PLC0415
+    from app.services.risk_enforcer import risk_enforcer_loop  # noqa: PLC0415
+
+    sweep = partial(risk_enforcer_loop, interval_sec=interval_sec, shard_id=shard_id, num_shards=num_shards)
+    while True:  # leader_elected returns once a shard is handed back
+        await leader_elected(
+            f"risk:shard:{shard_id}",
+            partial(_risk_backup_run, shard_id, sweep),
+            lock_key=f"leader:risk:shard:{shard_id}",
+            local_admit=partial(_risk_backup_admit, shard_id),
+            local_release=partial(_risk_shard_release, shard_id),
+        )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     configure_logging()
@@ -408,13 +485,22 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from app.core.loop_supervisor import supervise as _supervise
     from app.services import market_data_service
 
+    _role = (settings.PROCESS_ROLE or "all").strip().lower()
+
+    async def _not_here() -> None:
+        return None
+
     def _leader_only(loop_name: str, fn, /, **kwargs):
         """Wrap a loop factory so it only runs on the cluster leader.
 
         The leader lock is keyed by ``leader:{loop_name}`` in Redis and
         held with a 30 s TTL renewed every ~10 s. If the leader dies,
         a standby worker picks up within `poll_sec` (5 s default).
+        The risk service never takes one (PROCESS_ROLE=risk runs the shards
+        alone): the 15:41 rollover there would stall the sweep.
         """
+        if _role == "risk":
+            return _not_here
         return _partial(
             _leader_elected,
             loop_name,
@@ -725,7 +811,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # never be starved by HTTP request load (root-cause fix for the frozen-
     # price incident where the feed-leader worker sat pegged at ~100% CPU).
     # Default True ⇒ single-process / dev behaviour is unchanged.
-    if settings.RUN_FEED_LOOP:
+    if settings.RUN_FEED_LOOP and _role != "risk":
         # Feed-split: the global feed process elects on its OWN lock
         # (`leader:feed:global`) so it can run CONCURRENTLY with the main
         # (Zerodha) process which keeps `leader:feed`. FEED_GROUP=all/main
@@ -761,30 +847,43 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             # Build the leader-gated factory directly (instead of `_leader_only`)
             # so we can pass the per-process admission gate that spreads shards
             # across workers — see `_risk_shard_admit` / `_risk_shard_release`.
+            # Beside a risk service, a web worker only stands by for it.
+            _shard = (
+                _partial(_risk_backup_shard, _k, _n_shards, settings.RISK_TICK_SEC)
+                if _role == "web"
+                else _partial(
+                    _leader_elected,
+                    f"risk:shard:{_k}",
+                    _partial(
+                        _risk_loop,
+                        interval_sec=settings.RISK_TICK_SEC,
+                        shard_id=_k,
+                        num_shards=_n_shards,
+                    ),
+                    lock_key=f"leader:risk:shard:{_k}",
+                    local_admit=_partial(_risk_shard_admit, _k),
+                    local_release=_partial(_risk_shard_release, _k),
+                )
+            )
+            _risk_shard_tasks.append(
+                _asyncio.create_task(
+                    _supervise(f"risk:shard:{_k}", _shard),
+                    name=f"risk_shard_{_k}",
+                )
+            )
+        if _role in ("risk", "web"):
             _risk_shard_tasks.append(
                 _asyncio.create_task(
                     _supervise(
-                        f"risk:shard:{_k}",
-                        _partial(
-                            _leader_elected,
-                            f"risk:shard:{_k}",
-                            _partial(
-                                _risk_loop,
-                                interval_sec=settings.RISK_TICK_SEC,
-                                shard_id=_k,
-                                num_shards=_n_shards,
-                            ),
-                            lock_key=f"leader:risk:shard:{_k}",
-                            local_admit=_partial(_risk_shard_admit, _k),
-                            local_release=_partial(_risk_shard_release, _k),
-                        ),
+                        "risk_service_beat",
+                        _risk_service_beat if _role == "risk" else _risk_service_watch,
                     ),
-                    name=f"risk_shard_{_k}",
+                    name="risk_service_beat",
                 )
             )
         # Keep references so they aren't GC'd; cancelled on shutdown like the rest.
         setattr(app, "_risk_shard_tasks", _risk_shard_tasks)
-        logger.info("risk_sharding_enabled", extra={"num_shards": _n_shards})
+        logger.info("risk_sharding_enabled", extra={"num_shards": _n_shards, "role": _role})
 
     # The loops below are wrapped in BOTH `_supervise` (auto-restart on
     # crash) AND `_leader_only` (single-leader across the cluster). They are

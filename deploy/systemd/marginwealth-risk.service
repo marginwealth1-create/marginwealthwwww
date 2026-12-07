@@ -1,0 +1,49 @@
+# ─────────────────────────────────────────────────────────────────────
+#  MarginWealth risk service — the SL / TP / stop-out sweep, nothing else
+#
+#  On the gunicorn web workers the sweep queued behind HTTP and WebSocket
+#  work: 7 Dec in NSE hours it ran 0.45 s p50 and 6.8 s max against its
+#  0.25 s interval, so a fast move ran past the stop-out before it fired.
+#  Here it has two event loops to itself (one risk shard each, RISK_SHARDS=2)
+#  and takes no traffic: it binds localhost and nginx never routes to it.
+#
+#  PROCESS_ROLE=risk: risk shards only — no feed, none of the leader-elected
+#  jobs (rollover, settlement, …). The web service runs PROCESS_ROLE=web and
+#  takes a shard only after this service's heartbeat has been gone a minute.
+#
+#  systemd lets EnvironmentFile override Environment=, so keep PROCESS_ROLE
+#  and RUN_FEED_LOOP out of .env.
+#
+#  Install:  sudo cp deploy/systemd/marginwealth-risk.service /etc/systemd/system/
+#            sudo systemctl daemon-reload && sudo systemctl enable --now marginwealth-risk
+# ─────────────────────────────────────────────────────────────────────
+[Unit]
+Description=MarginWealth risk service (SL / TP / stop-out sweep, no HTTP traffic)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=marginwealth
+Group=marginwealth
+WorkingDirectory=/opt/marginwealth/backend
+EnvironmentFile=/opt/marginwealth/backend/.env
+Environment=PROCESS_ROLE=risk
+Environment=RUN_FEED_LOOP=false
+
+ExecStart=/opt/marginwealth/backend/.venv/bin/gunicorn app.main:app \
+    --worker-class uvicorn.workers.UvicornWorker \
+    --workers 2 \
+    --bind 127.0.0.1:8011 \
+    --timeout 120 \
+    --graceful-timeout 30 \
+    --error-logfile -
+
+ExecReload=/bin/kill -s HUP $MAINPID
+Restart=always
+RestartSec=3
+TimeoutStopSec=35
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target
