@@ -37,11 +37,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { UpiQR, buildUpiUri } from "@/components/common/UpiQR";
 import { WdRulesBanner } from "@/components/common/WdRulesBanner";
-import { AddFundsWizard } from "@/components/wallet/AddFundsWizard";
+import { ContactAdminDialog } from "@/components/wallet/ContactAdminDialog";
 import { BonusCard } from "@/components/wallet/BonusCard";
 import { cn, formatINR, pnlColor } from "@/lib/utils";
 import {
@@ -117,7 +116,9 @@ export default function WalletPage() {
     queryFn: () => WalletAPI.myWithdrawals(),
     refetchInterval: 5000,
   });
-  const { data: companyBanks } = useQuery({ queryKey: ["company-banks"], queryFn: () => WalletAPI.companyBanks() });
+  // Not fetched: funds go through the admin (ContactAdminDialog), so the
+  // company bank details aren't sent to the user's browser at all.
+  const { data: companyBanks } = useQuery({ queryKey: ["company-banks"], queryFn: () => WalletAPI.companyBanks(), enabled: false });
   const { data: myBanks } = useQuery({ queryKey: ["my-banks"], queryFn: () => WalletAPI.myBankAccounts() });
   // Effective withdrawal rules — drives whether bank details are mandatory.
   const { data: wdRulesData } = useQuery({ queryKey: ["user", "wd-rules"], queryFn: () => WalletAPI.wdRules() });
@@ -410,13 +411,12 @@ export default function WalletPage() {
             >
               <ArrowDownToLine className="size-3.5" /> Add funds
             </button>
-            <Dialog open={withdrawOpen} onOpenChange={(v) => v ? openWithdraw() : setWithdrawOpen(false)}>
-              <DialogTrigger asChild>
-                <button className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-semibold text-primary-foreground backdrop-blur transition hover:bg-white/25">
-                  <ArrowUpToLine className="size-3.5" /> Withdraw
-                </button>
-              </DialogTrigger>
-            </Dialog>
+            <button
+              onClick={openWithdraw}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-semibold text-primary-foreground backdrop-blur transition hover:bg-white/25"
+            >
+              <ArrowUpToLine className="size-3.5" /> Withdraw
+            </button>
           </div>
         </div>
 
@@ -475,18 +475,11 @@ export default function WalletPage() {
         withdrawals={withdrawals ?? []}
       />
 
-      {/* ── Add funds — 4-step wizard (Amount → UPI app → QR → screenshot) ── */}
-      <AddFundsWizard
-        open={depositOpen}
-        onClose={() => setDepositOpen(false)}
-        companyBanks={(companyBanks as any[]) ?? []}
-        payeeName={selectedBank?.account_holder}
-        onSuccess={() => {
-          qc.invalidateQueries({ queryKey: ["my-deposits"] });
-          qc.invalidateQueries({ queryKey: ["wallet-summary"] });
-          qc.invalidateQueries({ queryKey: ["wallet-txns"] });
-        }}
-      />
+      {/* ── Add funds / Withdraw → contact the admin (operator, 9 Dec: no bank
+          details on the user side). The wizard and the withdrawal form
+          below are switched off, kept for if it's turned back. ── */}
+      <ContactAdminDialog open={depositOpen} onClose={() => setDepositOpen(false)} purpose="deposit" />
+      <ContactAdminDialog open={withdrawOpen} onClose={() => setWithdrawOpen(false)} purpose="withdraw" />
       {/* Legacy deposit dialog — disabled, superseded by AddFundsWizard.
           Kept (gated false) so its helpers stay referenced; remove in a
           follow-up cleanup once the wizard is verified live. */}
@@ -716,8 +709,8 @@ export default function WalletPage() {
       {/* ── Demo upgrade dialog ─────────────────────────────── */}
       <DemoUpgradeDialog open={demoUpgradeOpen} onClose={() => setDemoUpgradeOpen(false)} />
 
-      {/* ── Withdraw dialog ───────────────────────────────────── */}
-      <Dialog open={withdrawOpen} onOpenChange={(v) => v ? openWithdraw() : setWithdrawOpen(false)}>
+      {/* ── Withdraw dialog (off — see ContactAdminDialog above) ── */}
+      <Dialog open={false}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Withdraw funds</DialogTitle>

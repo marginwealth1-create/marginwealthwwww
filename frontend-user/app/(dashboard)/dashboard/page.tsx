@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ArrowUpRight,
@@ -18,9 +18,9 @@ import {
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/stores/authStore";
-import { DashboardAPI, OrderAPI, PositionAPI, WalletAPI } from "@/lib/api";
+import { DashboardAPI, OrderAPI, PositionAPI } from "@/lib/api";
 import { cn, formatINR, formatPrice, pnlColor } from "@/lib/utils";
-import { AddFundsWizard } from "@/components/wallet/AddFundsWizard";
+import { ContactAdminDialog } from "@/components/wallet/ContactAdminDialog";
 import { MarketOverview } from "@/components/trading/MarketOverview";
 import { TopMovers } from "@/components/trading/TopMovers";
 import { SymbolAvatar } from "@/components/common/SymbolAvatar";
@@ -59,17 +59,9 @@ export default function DashboardPage() {
     refetchInterval: 5000,
   });
 
-  // Add-funds wizard — same 4-step flow as the Wallet page, opened straight
-  // from the home Deposit quick-action so users don't have to hop to /wallet.
-  const qc = useQueryClient();
+  // Add funds → contact the admin, as on the Wallet page (no bank details on
+  // the user side), opened straight from the home Deposit quick-action.
   const [depositOpen, setDepositOpen] = useState(false);
-  const { data: companyBanks } = useQuery({
-    queryKey: ["company-banks"],
-    queryFn: () => WalletAPI.companyBanks(),
-    staleTime: 5 * 60_000,
-  });
-  const defaultBank =
-    companyBanks?.find((b: any) => b.is_default) ?? companyBanks?.[0];
 
   const wallet = summary?.wallet ?? {};
   const portfolio =
@@ -186,19 +178,8 @@ export default function DashboardPage() {
         <QuickAction href="/marketwatch" icon={LineChart} label="Market" />
       </section>
 
-      {/* Add-funds 4-step wizard — same flow as the Wallet page. */}
-      <AddFundsWizard
-        open={depositOpen}
-        onClose={() => setDepositOpen(false)}
-        companyBanks={(companyBanks as any[]) ?? []}
-        payeeName={defaultBank?.account_holder}
-        onSuccess={() => {
-          qc.invalidateQueries({ queryKey: ["dashboard"] });
-          qc.invalidateQueries({ queryKey: ["my-deposits"] });
-          qc.invalidateQueries({ queryKey: ["wallet-summary"] });
-          qc.invalidateQueries({ queryKey: ["wallet-txns"] });
-        }}
-      />
+      {/* Add funds → contact the admin, as on the Wallet page. */}
+      <ContactAdminDialog open={depositOpen} onClose={() => setDepositOpen(false)} purpose="deposit" />
 
       {/* ── Mobile: live market overview (replaces the stat tiles) ──
           Phones get a live, color-coded market snapshot in place of the
