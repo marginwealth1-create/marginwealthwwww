@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, ArrowUpToLine, Mail, MessageCircle } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, MessageCircle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { buildMailtoUrl, buildWhatsappUrl, useSupportContacts } from "@/lib/useSupport";
+import { buildWhatsappUrl, useSupportContacts } from "@/lib/useSupport";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/authStore";
 
@@ -16,8 +16,8 @@ import { useAuthStore } from "@/stores/authStore";
  * Add funds / Withdraw go through the admin (operator, 9 Dec: "contact to
  * admin show karna hai, bank details show nahi karna"): no company bank,
  * UPI or QR and no withdrawal form here — only the admin's support WhatsApp
- * (and email, for Withdraw) from admin panel → support settings, with the
- * user's ID pre-filled.
+ * (admin panel → support settings), with the user's ID pre-filled. No email
+ * button (operator, 9 Dec: removed from both Add funds and Withdraw).
  */
 export function ContactAdminDialog({
   open,
@@ -35,10 +35,6 @@ export function ContactAdminDialog({
     userCode ? ` (ID: ${userCode})` : ""
   }.`;
   const waUrl = buildWhatsappUrl(support?.whatsapp, message);
-  // Add funds is WhatsApp only (operator, 9 Dec: "email admin deposit me hata do").
-  const mailUrl = deposit
-    ? null
-    : buildMailtoUrl(support?.email, { subject: "Withdraw funds", body: message });
   const Icon = deposit ? ArrowDownToLine : ArrowUpToLine;
 
   return (
@@ -76,15 +72,7 @@ export function ContactAdminDialog({
               <MessageCircle className="size-4" /> Contact admin on WhatsApp
             </a>
           )}
-          {mailUrl && (
-            <a
-              href={mailUrl}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-border text-sm font-semibold transition-colors hover:bg-muted"
-            >
-              <Mail className="size-4" /> Email admin
-            </a>
-          )}
-          {!isLoading && !waUrl && !mailUrl && (
+          {!isLoading && !waUrl && (
             <p className="rounded-xl border border-border bg-muted/40 px-3 py-3 text-center text-sm text-muted-foreground">
               Please contact your admin.
             </p>
