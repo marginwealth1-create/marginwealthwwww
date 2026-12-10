@@ -149,9 +149,19 @@ export function useMarketStream(tokens: string[]): Map<string, MarketQuote> {
 
     function connect() {
       if (stopped) return;
-      // iOS Safari PWA: if an existing socket is present, close it first
-      // so we don't leak a frozen connection before opening a fresh one.
-      wsRef.current?.close();
+      // One socket and one pending retry per hook. Retire the old socket
+      // (iOS Safari PWA can leave a frozen one after backgrounding) AND any
+      // pending retry; onclose below ignores a retired socket. Without this,
+      // closing the old socket scheduled one more connect(), which closed
+      // this socket, which scheduled another… — a new socket every ~2.7 s
+      // until the page closed (prod 10 Dec: 478 sockets in 10 min, one tab).
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const old = wsRef.current;
+      wsRef.current = null;
+      old?.close();
       const url = `${WS_URL.replace(/\/$/, "")}/ws/marketdata`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -184,6 +194,8 @@ export function useMarketStream(tokens: string[]): Map<string, MarketQuote> {
       };
 
       ws.onclose = () => {
+        // Retired by connect() — the new socket owns the heartbeat and retry.
+        if (wsRef.current !== ws) return;
         stopHeartbeat();
         if (stopped) return;
         attempt += 1;
