@@ -25,8 +25,6 @@ import {
 } from "lucide-react";
 import { WalletAPI } from "@/lib/api";
 import { API_URL } from "@/lib/constants";
-import { useAuthStore } from "@/stores/authStore";
-import { DemoUpgradeDialog } from "@/components/wallet/DemoUpgradeDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,7 +38,6 @@ import {
 } from "@/components/ui/dialog";
 import { UpiQR, buildUpiUri } from "@/components/common/UpiQR";
 import { WdRulesBanner } from "@/components/common/WdRulesBanner";
-import { ContactAdminDialog } from "@/components/wallet/ContactAdminDialog";
 import { BonusCard } from "@/components/wallet/BonusCard";
 import { cn, formatINR, pnlColor } from "@/lib/utils";
 import {
@@ -88,8 +85,6 @@ function UpiLogo({ className }: { className?: string }) {
 
 export default function WalletPage() {
   const qc = useQueryClient();
-  const authUser = useAuthStore((s) => s.user);
-  const isDemo = authUser?.is_demo ?? false;
   const { data: summary } = useQuery({
     queryKey: ["wallet-summary"],
     queryFn: () => WalletAPI.summary(),
@@ -116,7 +111,7 @@ export default function WalletPage() {
     queryFn: () => WalletAPI.myWithdrawals(),
     refetchInterval: 5000,
   });
-  // Not fetched: funds go through the admin (ContactAdminDialog), so the
+  // Not fetched: funds go through the admin (Add Fund / Deduct Fund), so the
   // company bank details aren't sent to the user's browser at all.
   const { data: companyBanks } = useQuery({ queryKey: ["company-banks"], queryFn: () => WalletAPI.companyBanks(), enabled: false });
   const { data: myBanks } = useQuery({ queryKey: ["my-banks"], queryFn: () => WalletAPI.myBankAccounts() });
@@ -127,16 +122,6 @@ export default function WalletPage() {
   // ── Dialogs ─────────────────────────────────────────────────────
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
-  const [demoUpgradeOpen, setDemoUpgradeOpen] = useState(false);
-
-  function openDeposit() {
-    if (isDemo) { setDemoUpgradeOpen(true); return; }
-    setDepositOpen(true);
-  }
-  function openWithdraw() {
-    if (isDemo) { setDemoUpgradeOpen(true); return; }
-    setWithdrawOpen(true);
-  }
 
   // ── Form state ──────────────────────────────────────────────────
   const [dep, setDep] = useState({
@@ -404,20 +389,6 @@ export default function WalletPage() {
             </div>
             <div className="text-[11px] opacity-80">Wallet · {selectedBank?.account_holder ?? "MarginWealth"}</div>
           </div>
-          <div className="hidden gap-2 sm:flex">
-            <button
-              onClick={openDeposit}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-primary shadow-sm transition hover:bg-white/90"
-            >
-              <ArrowDownToLine className="size-3.5" /> Add funds
-            </button>
-            <button
-              onClick={openWithdraw}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-semibold text-primary-foreground backdrop-blur transition hover:bg-white/25"
-            >
-              <ArrowUpToLine className="size-3.5" /> Withdraw
-            </button>
-          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-3 divide-x divide-white/15 text-center">
@@ -428,30 +399,13 @@ export default function WalletPage() {
       </section>
 
 
-      {/* ── Mobile-only action row (desktop has them in the hero) ── */}
-      <div className="grid grid-cols-2 gap-3 sm:hidden">
-        <Button onClick={openDeposit} className="h-12 rounded-xl">
-          <ArrowDownToLine className="size-4" /> Add funds
-        </Button>
-        <Button onClick={openWithdraw} variant="outline" className="h-12 rounded-xl">
-          <ArrowUpToLine className="size-4" /> Withdraw
-        </Button>
-      </div>
+      {/* No Add funds / Withdraw buttons (operator, 10 Dec): the admin does
+          every deposit and withdrawal with Add Fund / Deduct Fund. */}
 
       {/* ── Stat tiles (totals) ───────────────────────────────── */}
-      <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3">
         <StatTile label="Total deposits" value={formatINR(summary?.total_deposits ?? 0)} />
         <StatTile label="Total withdrawals" value={formatINR(summary?.total_withdrawals ?? 0)} />
-        <StatTile
-          label="Pending deposits"
-          value={String((deposits ?? []).filter((d: any) => d.status === "PENDING").length)}
-          hint="awaiting admin approval"
-        />
-        <StatTile
-          label="Pending withdrawals"
-          value={String((withdrawals ?? []).filter((d: any) => d.status === "PENDING").length)}
-          hint="awaiting admin approval"
-        />
       </section>
 
       {/* Bonus credit tile — renders only when the user has bonus credit /
@@ -475,11 +429,8 @@ export default function WalletPage() {
         withdrawals={withdrawals ?? []}
       />
 
-      {/* ── Add funds / Withdraw → contact the admin (operator, 9 Dec: no bank
-          details on the user side). The wizard and the withdrawal form
-          below are switched off, kept for if it's turned back. ── */}
-      <ContactAdminDialog open={depositOpen} onClose={() => setDepositOpen(false)} purpose="deposit" />
-      <ContactAdminDialog open={withdrawOpen} onClose={() => setWithdrawOpen(false)} purpose="withdraw" />
+      {/* The deposit wizard and withdrawal form below are switched off (no
+          Add funds / Withdraw on the user side), kept for if it's turned back. */}
       {/* Legacy deposit dialog — disabled, superseded by AddFundsWizard.
           Kept (gated false) so its helpers stay referenced; remove in a
           follow-up cleanup once the wizard is verified live. */}
@@ -707,9 +658,8 @@ export default function WalletPage() {
       )}
 
       {/* ── Demo upgrade dialog ─────────────────────────────── */}
-      <DemoUpgradeDialog open={demoUpgradeOpen} onClose={() => setDemoUpgradeOpen(false)} />
 
-      {/* ── Withdraw dialog (off — see ContactAdminDialog above) ── */}
+      {/* ── Withdraw dialog (off — no Withdraw on the user side) ── */}
       <Dialog open={false}>
         <DialogContent>
           <DialogHeader>
@@ -1135,7 +1085,7 @@ function TransactionsFeed({
               ? "Deposits and admin credits will show here."
               : filter === "out"
                 ? "Withdrawals and admin debits will show here."
-                : "Use the Add funds / Withdraw buttons above to get started."}
+                : "Contact your admin to add funds."}
           </div>
         </div>
       ) : (
