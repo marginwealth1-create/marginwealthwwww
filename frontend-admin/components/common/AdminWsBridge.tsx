@@ -234,7 +234,7 @@ export function AdminWsBridge() {
                 duration: 9000,
                 action: {
                   label: "View",
-                  onClick: () => routerRef.current.push("/payments?tab=deposits"),
+                  onClick: () => routerRef.current.push("/payments?tab=history"),
                 },
               });
               playNotifyPing();
@@ -250,7 +250,7 @@ export function AdminWsBridge() {
                // previous notification first.
               showNativeNotification("💰 New deposit request", body, {
                 tag: `mp-deposit-${msg.deposit_id || Date.now()}`,
-                onClick: () => routerRef.current.push("/payments?tab=deposits"),
+                onClick: () => routerRef.current.push("/payments?tab=history"),
               });
             }
             break;
@@ -275,13 +275,13 @@ export function AdminWsBridge() {
                 duration: 12000,
                 action: {
                   label: "View",
-                  onClick: () => routerRef.current.push("/payments?tab=withdrawals"),
+                  onClick: () => routerRef.current.push("/payments?tab=history"),
                 },
               });
               playNotifyPing();
               showNativeNotification("🏦 New withdrawal request", body, {
                 tag: `mp-withdrawal-${msg.withdrawal_id || Date.now()}`,
-                onClick: () => routerRef.current.push("/payments?tab=withdrawals"),
+                onClick: () => routerRef.current.push("/payments?tab=history"),
               });
             }
             break;

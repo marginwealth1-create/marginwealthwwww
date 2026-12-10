@@ -6,8 +6,6 @@ import { toast } from "sonner";
 import {
   Activity,
   AlertTriangle,
-  ArrowDownToLine,
-  ArrowUpToLine,
   Banknote,
   CircleDollarSign,
   ListOrdered,
@@ -154,15 +152,13 @@ export default function AdminDashboardPage() {
     { label: "Today's revenue", value: inr(stats?.trading?.today_revenue), title: formatINR(stats?.trading?.today_revenue), hint: "Brokerage", icon: Banknote, tone: "emerald" },
     { label: "Open positions", value: num(stats?.trading?.open_positions), hint: "Across users", icon: ListOrdered, tone: "sky" },
     { label: "Pending orders", value: num(stats?.trading?.pending_orders), hint: "Awaiting fill", icon: ListOrdered, tone: "amber" },
-    { label: "Pending deposits", value: num(stats?.approvals?.pending_deposits), hint: "Approve in Money → Deposits", icon: ArrowDownToLine, tone: "emerald" },
-    { label: "Pending withdrawals", value: num(stats?.approvals?.pending_withdrawals), hint: "Approve in Money → Withdrawals", icon: ArrowUpToLine, tone: "rose" },
   ];
 
   return (
     <div className="space-y-6">
       <PageHeader title="Operations dashboard" description="Live metrics, refreshing every 10 seconds." />
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {cards.map((c) => {
           const Icon = c.icon;
           const t = TONES[c.tone];
