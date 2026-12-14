@@ -2411,9 +2411,49 @@ async def _carry_funds(wallet: Any, rolling: set[Any]) -> Decimal:
     return wallet_service.equity_of(wallet, floating) - locked_elsewhere
 
 
-async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> dict[str, int]:
+async def _notify_user(uid: Any, title: str, message: str, ntype: str) -> None:
+    """Bell row + live in-app toast (UserWsBridge's `notification` case) +
+    Web Push for one user — the admin-broadcast path. Best-effort."""
+    from app.core.redis_client import publish
+    from app.models.notification import Notification, NotificationLevel, NotificationType
+    from app.services import push_service
+
+    try:
+        await Notification(
+            user_id=uid,
+            type=NotificationType(ntype),
+            level=NotificationLevel.WARNING,
+            title=title,
+            message=message,
+            data={"link": "/positions"},
+        ).insert()
+        await publish(
+            f"user:{uid}:notification",
+            {
+                "type": "notification",
+                "payload": {"title": title, "message": message, "link": "/positions", "level": "WARNING"},
+            },
+        )
+        await push_service.send_to_user(
+            uid, title=title, body=message, url="/positions", tag=f"mp-carry-{uid}"
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("carry_notify_failed", extra={"user_id": str(uid)})
+
+
+_CF_CLOSE_LABEL = {"CARRY_FORWARD_OFF": "carry-forward off", "EOD_OVERNIGHT_DISABLED": "intraday only"}
+
+
+async def convert_intraday_to_carry(
+    segment_set: frozenset[str] | set[str], dry_run: bool = False
+) -> dict[str, int]:
     """EOD rollover for one segment group: carry what each user's funds
-    cover, square the rest, flip carried MIS positions to NRML.
+    cover, square the rest, flip carried MIS positions to NRML. Every user it
+    squared anything for is notified (bell + toast + push) with what and why.
+
+    `dry_run` (intraday_to_carry_loop, before the close): plan only — nothing
+    is squared, flipped or written — and each user whose funds fall short is
+    warned with the amount and what the sweep would square.
 
     1. Contracts expiring today are left to the expiry job. Positions the
        user didn't opt in to carry (per-position toggle) and segments with
@@ -2475,6 +2515,8 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
     converted_user_ids: set = set()
     touched_users: set = set()
     carry_feature: dict = {}
+    closed: dict = {}  # user_id → ["SWIGGY × 1000 (low margin)", …] for the notification
+    would_square: set = set()  # dry run: step-1 squares, whose margin frees up for the carry
 
     async def _square(pos: Position, qty_close: Decimal, reason: str, mark: Decimal) -> bool:
         """Square `qty_close` units at the exit-side mark; stamp `reason` on
@@ -2497,6 +2539,9 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
         if mark > 0:
             payload["expected_price"] = str(mark)
         await order_service.place_order(user=user_doc, payload=payload)
+        closed.setdefault(pos.user_id, []).append(
+            f"{pos.instrument.symbol} × {q:g} ({_CF_CLOSE_LABEL.get(reason, 'low margin')})"
+        )
         try:
             ref = await Position.get(pos.id)
             if ref and ref.status == PositionStatus.CLOSED and not ref.close_reason:
@@ -2588,7 +2633,10 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
                 _ud = await _User.get(pos.user_id)
                 carry_feature[pos.user_id] = bool(_ud and await user_service.carry_toggle_enabled_for(_ud))
             if carry_feature[pos.user_id] and not bool(getattr(pos, "user_carry_forward", False)):
-                await _square_whole(pos, "CARRY_FORWARD_OFF", mark)
+                if dry_run:
+                    would_square.add(pos.id)
+                else:
+                    await _square_whole(pos, "CARRY_FORWARD_OFF", mark)
                 continue
         except Exception:  # noqa: BLE001
             logger.exception("carry_forward_optout_close_failed", extra={"pos_id": str(pos.id)})
@@ -2611,7 +2659,10 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
         s = resolved.get("settings") or {}
 
         if not bool(s.get("selling_overnight", True)):
-            await _square_whole(pos, "EOD_OVERNIGHT_DISABLED", mark)
+            if dry_run:
+                would_square.add(pos.id)
+            else:
+                await _square_whole(pos, "EOD_OVERNIGHT_DISABLED", mark)
             continue
         by_user.setdefault(pos.user_id, []).append((pos, s, mark))
 
@@ -2620,7 +2671,7 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
         items.sort(key=lambda it: it[0].opened_at.timestamp() if it[0].opened_at else float("-inf"))
         try:
             wallet = await wallet_service.get_or_create(uid)
-            available = await _carry_funds(wallet, {p.id for p, _s, _m in items})
+            available = await _carry_funds(wallet, {p.id for p, _s, _m in items} | would_square)
         except Exception:  # noqa: BLE001
             logger.exception("cf_funds_read_failed", extra={"user_id": str(uid)})
             out["skipped"] += len(items)
@@ -2647,15 +2698,34 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
                 for k, q, m, _b, st in plan_items
             }
             short_reason = "CARRY_FORWARD_FAIL"
+        need = sum((it[2] for it in plan_items), Decimal(0))
         logger.info(
             "cf_plan",
             extra={
                 "user_id": str(uid),
                 "available": str(available),
-                "need": str(sum((it[2] for it in plan_items), Decimal(0))),
+                "need": str(need),
                 "plan": {str(k): str(v) for k, v in plan.items()},
+                "dry_run": dry_run,
             },
         )
+
+        if dry_run:
+            would = []
+            for (pos, _s, _m), (_k, qty, _om, _b, step) in zip(items, plan_items):
+                keep = plan.get(pos.id, qty)
+                if keep < qty:
+                    would.append(f"{pos.instrument.symbol} × {float(qty if keep < step else qty - keep):g}")
+            if would:
+                await _notify_user(
+                    uid,
+                    "⚠️ Low funds for overnight carry",
+                    f"Your funds are ₹{need - available:,.2f} short of the ₹{need:,.2f} overnight margin "
+                    f"for your open positions. Add funds (contact your admin) or reduce positions before "
+                    f"the market closes, or end-of-day carry-forward will square off: {', '.join(would)}.",
+                    "MARGIN",
+                )
+            continue
 
         # Squares first, so the cash they free is there for the flips.
         carry_list = []
@@ -2723,6 +2793,18 @@ async def convert_intraday_to_carry(segment_set: frozenset[str] | set[str]) -> d
                 logger.exception("cf_carry_retry_failed", extra={"position_id": str(pos.id)})
             if not ok:
                 await _square_whole(fresh or pos, "CARRY_FORWARD_FAIL", mark)
+
+    if dry_run:
+        return out
+
+    for uid, lines in closed.items():
+        await _notify_user(
+            uid,
+            "Positions squared off at end-of-day carry-forward",
+            f"Squared off: {', '.join(lines)}. Everything else was carried forward. "
+            "Details: Positions → Closed.",
+            "SQUAREOFF",
+        )
 
     # ── 4. Reconcile + verify ──────────────────────────────────────────────
     for uid in touched_users:
@@ -2894,6 +2976,28 @@ async def intraday_to_carry_loop(interval_sec: float = 60.0) -> None:
         "MCX": _Exchange.MCX,
     }
 
+    async def _holiday(group: str, day: Any) -> Any:
+        """The group's full-day exchange holiday on `day`, if any. FAIL-OPEN:
+        a lookup error reads as no holiday, so a guard bug can never
+        suppress a real EOD sweep."""
+        try:
+            _exch = _group_exchange.get(group)
+            if _exch is not None:
+                return await _TradingHoliday.find_one(
+                    _TradingHoliday.holiday_date == day,
+                    _TradingHoliday.exchange == _exch,
+                    _TradingHoliday.is_full_day == True,  # noqa: E712
+                )
+        except Exception:  # noqa: BLE001
+            _log.exception("cf_holiday_lookup_failed", extra={"group": group})
+        return None
+
+    # Low-carry-margin warning lead: NSE/F&O warns at 15:15 for the 15:41
+    # sweep (15 min before the 15:30 close), MCX / intl ~25 min before theirs.
+    # ponytail: assumes every fire time is after 00:26 (all are) — an earlier
+    # one would make rollover_fire_time's negative divmod raise.
+    warn_lead_min = 26
+
     while not _intraday_loop_stop:
         try:
             now = now_ist()
@@ -2903,24 +3007,23 @@ async def intraday_to_carry_loop(interval_sec: float = 60.0) -> None:
             day_key = now.strftime("%Y%m%d")
             for group_name, group_set, close_at in groups:
                 fire_at = rollover_fire_at(group_name, close_at, now.date(), _mu[1] if _mu else None)
-                if fire_at is None or now.time() < fire_at or await _done(group_name, day_key):
+                if fire_at is not None and now.time() < fire_at:
+                    # Before the sweep: once a day, warn users whose funds
+                    # won't cover tonight's carry (a dry run of the same plan).
+                    warn_key = f"{group_name}:warn"
+                    warn_at = rollover_fire_time(fire_at, -warn_lead_min)
+                    if now.time() >= warn_at and not await _done(warn_key, day_key):
+                        # Marked first: a failing run never re-warns every minute.
+                        await _mark_done(warn_key, day_key)
+                        if await _holiday(group_name, now.date()) is None:
+                            await convert_intraday_to_carry(group_set, dry_run=True)
+                    continue
+                if fire_at is None or await _done(group_name, day_key):
                     continue
                 # Full-day exchange holiday → market never opened, so
                 # nothing should roll or be squared off today. Mark the
-                # day done so we don't re-check every minute. FAIL-OPEN:
-                # any lookup error proceeds with the rollover so a guard
-                # bug can never suppress a real EOD sweep.
-                holiday = None
-                try:
-                    _exch = _group_exchange.get(group_name)
-                    if _exch is not None:
-                        holiday = await _TradingHoliday.find_one(
-                            _TradingHoliday.holiday_date == now.date(),
-                            _TradingHoliday.exchange == _exch,
-                            _TradingHoliday.is_full_day == True,  # noqa: E712
-                        )
-                except Exception:  # noqa: BLE001
-                    holiday = None
+                # day done so we don't re-check every minute.
+                holiday = await _holiday(group_name, now.date())
                 if holiday is not None:
                     await _mark_done(group_name, day_key)
                     _log.info(

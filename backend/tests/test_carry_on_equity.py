@@ -22,6 +22,7 @@ from app.api.v1.admin import users as users_api
 from app.core.config import settings
 from app.core.database import _document_models
 from app.models._base import Exchange, ProductType
+from app.models.notification import Notification, NotificationType
 from app.models.order import InstrumentRef
 from app.models.position import Position
 from app.models.user import User, UserRole, UserStatus
@@ -169,3 +170,26 @@ async def test_admin_cf_extra_needed_is_against_equity(w):
     w.px[FUT.token] = Decimal(220)
     stats = (await users_api.live_trade_stats(str(short.id), w.admin)).data
     assert stats["equity"] == 900 and stats["cf_extra_needed"] == 100
+
+
+async def test_low_carry_funds_are_warned_before_and_told_after(w):
+    """Same book as above. The pre-close dry run squares and flips nothing and
+    warns only the short user (₹800 need vs ₹700 funds); the sweep then tells
+    them what it squared."""
+    await _client("TCEP", "1100", (FUT, 10, "100"), (BTC, 1, "3000"))
+    loss = await _client("TCEL", "800", (FUT2, 10, "100"), (BTC, 1, "3000"))
+    w.px.update({FUT.token: Decimal(150), FUT2.token: Decimal(80), BTC.token: Decimal(100)})
+
+    await position_service.convert_intraday_to_carry({FUT.segment}, dry_run=True)
+    assert w.squares == []
+    legs = await Position.find(Position.instrument.segment == FUT.segment).to_list()
+    assert {p.product_type for p in legs} == {ProductType.MIS}
+    notes = await Notification.find_all().to_list()
+    assert [(n.user_id, n.type) for n in notes] == [(loss.id, NotificationType.MARGIN)]
+    assert "₹100.00 short of the ₹800.00" in notes[0].message and "TCEFUT2 × 2." in notes[0].message
+
+    await position_service.convert_intraday_to_carry({FUT.segment})
+    told = await Notification.find(Notification.type == NotificationType.SQUAREOFF).to_list()
+    assert [(n.user_id, n.message.split(".")[0]) for n in told] == [
+        (loss.id, "Squared off: TCEFUT2 × 2 (low margin)")
+    ]
