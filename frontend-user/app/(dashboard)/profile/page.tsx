@@ -10,7 +10,6 @@ import {
   Bell,
   ChevronRight,
   Coins,
-  CreditCard,
   FileText,
   Gauge,
   HelpCircle,
@@ -26,7 +25,6 @@ import {
   ShieldCheck,
   ShieldOff,
   User as UserIcon,
-  Wallet as WalletIcon,
 } from "lucide-react";
 import { ProfileAPI, AuthAPI, SegmentSettingsAPI } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -158,20 +156,6 @@ export default function ProfilePage() {
           label="Personal information"
           sub="Name, email, mobile, user code"
           onClick={() => setSubView("personal")}
-        />
-        <ListRowLink
-          icon={WalletIcon}
-          tone="buy"
-          label="Wallet"
-          sub="Deposit, withdraw, balance"
-          href="/wallet"
-        />
-        <ListRowLink
-          icon={CreditCard}
-          tone="primary"
-          label="Bank accounts"
-          sub="Linked payout accounts"
-          href="/bank-accounts"
         />
       </ListGroup>
 
