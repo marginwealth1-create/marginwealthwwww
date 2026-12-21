@@ -288,6 +288,11 @@ async def segments_overview(user: CurrentUser):
                 user.id,  # type: ignore[arg-type]
                 seg_name,
                 action=action,
+                # Option rows resolve as an option leg, like a trade does —
+                # without it the Opt Buy / Opt Sell brokerage and margin were
+                # skipped and the row showed the segment-wide ₹20/lot while
+                # sells were charged ₹100–400/lot. CE and PE resolve alike.
+                option_type="CE" if "_OPTION_" in seg_name else None,
                 product_type=product,
             )
             s = resolved.get("settings", {})

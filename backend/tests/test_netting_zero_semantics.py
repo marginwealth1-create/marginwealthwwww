@@ -29,6 +29,7 @@ from bson import Decimal128
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.api.v1.admin import netting as netting_api
+from app.api.v1.user import segment_settings as user_segment_api
 from app.core.config import settings
 from app.core.database import _document_models
 from app.models._base import OrderAction, OrderType, ProductType
@@ -189,6 +190,18 @@ async def test_option_commission_zero_still_free(w):
     assert (await _resolve(w.c, _OPT, "SELL", "MIS"))["commission_value"] == 0.0
     # The buy side was not zeroed: it keeps the seed's ₹20 Buy Brokerage.
     assert (await _resolve(w.c, _OPT, "BUY", "MIS"))["commission_value"] == 20.0
+
+
+async def test_profile_brokerage_shows_the_option_commission_a_trade_pays(w):
+    """Profile → Brokerage details showed the segment-wide ₹20/lot on option
+    rows while a sell was charged its Opt Sell brokerage (prod 21 Dec)."""
+    seg = netting_service.resolve_admin_row(*_OPT)
+    await _set(w, "admin", seg, commission=20.0, optionBuyCommission=20.0, optionSellCommission=100.0)
+    rows = {r["segment"]: r for r in (await user_segment_api.segments_overview(w.c)).data}
+    for action in ("BUY", "SELL"):
+        paid = (await _resolve(w.c, _OPT, action, "MIS"))["commission_value"]
+        assert rows[f"NSE_INDEX_OPTION_{action}"]["commission_value"] == paid
+    assert rows["NSE_INDEX_OPTION_SELL"]["commission_value"] == 100.0
 
 
 async def _fill(user: User, lots: int):
